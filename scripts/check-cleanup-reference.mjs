@@ -1,3 +1,4 @@
+// Evaluation tooling. Protocol, results and the decision it informed: https://github.com/eyeb0l/wardrobe/blob/47649bb/docs/automatic-garment-cleanup.md
 // Private visual regression runner. Inputs and generated evidence stay outside
 // version control; this command never calls an image or vision provider.
 import {readFile,writeFile,mkdir} from 'node:fs/promises';

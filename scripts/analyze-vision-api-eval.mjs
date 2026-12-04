@@ -1,3 +1,4 @@
+// Evaluation tooling. Protocol, results and the decision it informed: https://github.com/eyeb0l/wardrobe/blob/47649bb/docs/vision-benchmark-api-results.md
 // Offline matched-case analysis. Repeated calls are averaged within a case;
 // family bootstrap retains every correlated view/prompt/repeat together.
 import fs from 'node:fs';

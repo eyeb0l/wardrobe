@@ -1,3 +1,4 @@
+// Evaluation tooling. Protocol, results and the decision it informed: https://github.com/eyeb0l/wardrobe/blob/47649bb/docs/vision-benchmark.md
 // Local packets contain no candidate model, effort, latency, cost, or usage.
 import fs from 'node:fs/promises';
 import path from 'node:path';

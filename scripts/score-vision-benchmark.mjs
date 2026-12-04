@@ -1,3 +1,4 @@
+// Evaluation tooling. Protocol, results and the decision it informed: https://github.com/eyeb0l/wardrobe/blob/47649bb/docs/vision-benchmark.md
 // Deterministic checks for the private Codex pilot. Does not call any model.
 import fs from 'node:fs/promises';
 import path from 'node:path';

@@ -341,6 +341,9 @@ test("gentle tidying survives restart and regeneration without bypassing garment
   assert.equal((await h.request("GET", base)).stages.garment.status, "review");
 });
 
+// The save gate forces the overlap regardless of machine speed. If this times
+// out in a queued stage, fix the handoff: raising the review polling budget only
+// hides a retry that reused the finishing task and would stay queued forever.
 for (const status of ["review", "failed"]) {
   test(`garment regeneration preserves ${status} while the previous task finishes saving`, { timeout: 10_000 }, async t => {
     const h = await harness(t);

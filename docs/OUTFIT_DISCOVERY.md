@@ -11,7 +11,7 @@ WARDROBE_DECISIONS_ENABLED=1
 OPENAI_DECISIONS_MODEL=gpt-6-luna
 ```
 
-The flag defaults off. `OPENAI_API_KEY` and the existing `OPENAI_API_BASE_URL` configuration are shared with other OpenAI features. No new credential or SDK dependency is required. Do not prefix these variables with `VITE_`, expose the key to the browser or commit secrets. The old `WARDROBE_JEV_ENABLED` and `TYPESAFE_API_KEY` variables are unused; they do not enable Decisions or provide a fallback provider.
+The flag defaults off. `OPENAI_API_KEY` and the existing `OPENAI_API_BASE_URL` configuration are shared with other OpenAI features. No new credential or SDK dependency is required. Do not prefix these variables with `VITE_`, expose the key to the browser or commit secrets.
 
 For hosted use, add the new flag to the intended deployment environment and redeploy while retaining All Deployments authentication. Enabling a flag is separate from verifying API access. The public reference lists Decisions as a beta API; account access, actual latency, visual quality and Decisions billing must be checked in a separately authorised bounded live evaluation. Offline fixtures prove integration contracts, not model accuracy or savings.
 
@@ -19,7 +19,7 @@ For hosted use, add the new flag to the intended deployment environment and rede
 
 - **Find a saved look** searches accepted looks against an occasion or mood. Each candidate includes its saved photo and the actual cutouts of its selected garments.
 - **Best match / More understated / More striking** and **Favour pieces in fewer saved looks** reorder the existing judgements locally. Saved appearances are not wearing history.
-- **Get replacement suggestions** compares up to six owned alternatives in the same category. Decisions sees the original outfit photo, original piece, fixed-piece cutouts and candidate cutouts. Its prompt explicitly distinguishes the existing photograph from the proposed replacement. It does not generate a preview or change the saved look.
+- **Get replacement suggestions** scores every owned alternative in the same category (one paid request each) and shows the best six. Decisions sees the original outfit photo, original piece, fixed-piece cutouts and candidate cutouts. Its prompt explicitly distinguishes the existing photograph from the proposed replacement. It does not generate a preview or change the saved look.
 
 | Route | Request / result |
 | --- | --- |

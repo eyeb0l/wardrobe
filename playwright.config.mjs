@@ -1,8 +1,26 @@
 import { defineConfig } from '@playwright/test';
-import { resolve } from 'node:path';
+import { mkdtempSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 
-const port = Number(process.env.WARDROBE_BROWSER_PORT || 5198);
-const artifacts = resolve(process.env.WARDROBE_BROWSER_ARTIFACTS || `/tmp/wardrobe-browser-${Date.now()}`);
+// Several agents share this machine. Unless told otherwise, each run takes a
+// free port and a fresh artifact directory. Both are chosen once, in the runner,
+// and passed to workers through the environment: workers reload this file.
+if (!process.env.WARDROBE_BROWSER_PORT) {
+  process.env.WARDROBE_BROWSER_PORT = String(await new Promise((done, reject) => {
+    const server = createServer().once('error', reject).listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => done(port));
+    });
+  }));
+}
+if (!process.env.WARDROBE_BROWSER_ARTIFACTS) {
+  process.env.WARDROBE_BROWSER_ARTIFACTS = mkdtempSync(join(tmpdir(), 'wardrobe-browser-'));
+  console.log(`Browser artifacts (screenshots, browser-health.json, traces): ${process.env.WARDROBE_BROWSER_ARTIFACTS}`);
+}
+const port = Number(process.env.WARDROBE_BROWSER_PORT);
+const artifacts = resolve(process.env.WARDROBE_BROWSER_ARTIFACTS);
 
 export default defineConfig({
   testDir: './tests/browser',

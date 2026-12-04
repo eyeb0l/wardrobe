@@ -1,3 +1,4 @@
+// Evaluation tooling. Protocol, results and the decision it informed: https://github.com/eyeb0l/wardrobe/blob/47649bb/docs/vision-benchmark-api-results.md
 import fs from 'node:fs';import path from 'node:path';
 const [outFile,...folders]=process.argv.slice(2);if(!folders.length)throw Error('OUTPUT_GRADES BLIND_FOLDER...');
 const grades={},provenance={};

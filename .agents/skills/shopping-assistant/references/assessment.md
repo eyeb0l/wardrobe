@@ -46,7 +46,7 @@ When conversion is unavailable, explain which image could not be inspected and r
 
 ## Make the recommendation
 
-Use the app's four decision meanings: **good addition**, **consider**, **skip**, or **unclear**. Tie the decision to evidence rather than a numeric score.
+Use the app's four decisions, labelled as the Shopping tab labels them: **A good addition** (`good-addition`), **Worth considering** (`consider`), **Little practical wardrobe value** (`skip`) or **A closer look is needed** (`unclear`). Tie the decision to evidence rather than a numeric score.
 
 Cover the relevant questions in concise prose:
 
@@ -62,6 +62,4 @@ For a shortlist, consider duplication between candidates as well as duplication 
 
 Native skill advice can be delivered directly in chat. Do not claim that advice or a shortlist was saved to Shopping: the app currently holds its draft and result in page memory, clearing them on reload.
 
-When the user asks to run the web app itself, inspect its current setup and use its authenticated production UI or current API contracts. Preview deployments have no production API access. `GET /api/shopping/config` returns readiness and available references. `POST /api/shopping/analyze` takes `{image, modelReferenceId, notes, wardrobeItems}` and sends the candidate, selected reference, notes and wardrobe sheets to the configured AI provider. It returns `{assessment, context, analyzedAt}`. The assessment fields are `itemName`, `verdict`, `summary`, `personalFit`, `wardrobeFit`, `overlap`, `watchOuts` and `pairings`; each pairing contains `itemIds` and `reason`.
-
-Use `scripts/shopping-api.mjs` as the source for current validation limits and schema when JSON/API parity is requested; ordinary chat advice need not reproduce JSON. Preserve the configured model. A request for native skill advice alone does not authorize an additional external API run. Honor an already authorized app run; do not repeat a paid check automatically after a timeout or uncertain outcome.
+When the user asks to run the web app itself, use its authenticated production UI; preview deployments have no production API access. For the routes, request limits and response schema, read `scripts/shopping-api.mjs` rather than reproducing them; ordinary chat advice need not reproduce JSON. Preserve the configured model. A request for native skill advice alone does not authorize an additional external API run. Honor an already authorized app run; do not repeat a paid check automatically after a timeout or uncertain outcome.

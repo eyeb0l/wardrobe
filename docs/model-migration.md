@@ -2,7 +2,7 @@
 
 The importer defaults to `gpt-image-2.5-sunburst` for cutouts, `gpt-image-2.6-sunburst` for modelled photos and outfits, `gpt-6.1-terra` for garment detection, and `gpt-6-luna` for modelled-scene planning. Existing library images are never regenerated automatically.
 
-The manual difficult-detection retry uses `gpt-6.1-sol` at medium reasoning effort. The default vision requests omit `reasoning.effort`, which OpenAI documents as medium for [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) and [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra). Detection moved from Luna to Terra after the [GPT-6 detection evaluation](vision-gpt6-detection-evaluation.md). Sol is used only when the user chooses **Retry with Sol**; it is not an automatic fallback. The private Preview deployment was checked with a copied wardrobe before the original GPT-6 production release. Historical GPT-5.6 evaluations remain linked below as baselines, not claims about GPT-6 quality.
+The manual difficult-detection retry uses `gpt-6.1-sol` at medium reasoning effort. The default vision requests omit `reasoning.effort`, which OpenAI documents as medium for [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) and [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra). Detection moved from Luna to Terra after the [GPT-6 detection evaluation](https://github.com/eyeb0l/wardrobe/blob/47649bb/docs/vision-gpt6-detection-evaluation.md). Sol is used only when the user chooses **Retry with Sol**; it is not an automatic fallback. The private Preview deployment was checked with a copied wardrobe before the original GPT-6 production release. Historical GPT-5.6 evaluations remain linked below as baselines, not claims about GPT-6 quality.
 
 ## Configuration
 
@@ -100,7 +100,7 @@ The automated tests mock OpenAI: they verify request formats, model defaults/ove
 For an authorised visual evaluation, use a separate `WARDROBE_DATA_DIR` and explicitly set `WARDROBE_MODEL_REFERENCE` to the intended reference; changing the data directory does not move that default. Keep sources, references and results out of Git, and use the same inputs across runs.
 
 1. Include a simple top, asymmetric garment, printed text/logo, layered outfit, shoes, and a multicoloured garment. Repeat each case at least three times.
-2. Compare detection models on the same sources (see the [GPT-6 detection evaluation](vision-gpt6-detection-evaluation.md) for the latest run): correct item count, categories, useful crops, paired footwear, and no fabricated details. An invalid or tight crop can harm extraction regardless of the image model.
+2. Compare detection models on the same sources (see the [GPT-6 detection evaluation](https://github.com/eyeb0l/wardrobe/blob/47649bb/docs/vision-gpt6-detection-evaluation.md) for the latest run): correct item count, categories, useful crops, paired footwear, and no fabricated details. An invalid or tight crop can harm extraction regardless of the image model.
 3. For image comparisons, reuse identical approved crops and cutouts so vision differences do not confound the result. Start with identical prompts, planned settings, `high` quality, dimensions and reference order on GPT Image 2 and Sunburst. Preserve pre-migration prompts from Git for the baseline, then compare prompt changes and scene variety separately.
 4. Inspect cutout silhouette, original colours, asymmetry, markings, transparent edges, and missing pieces. Compare modelled identity, exact garment construction, unobstructed details, anatomy, and framing against both references.
 5. Record accepted/rejected results, reasons, latency, retries, and API usage. Compare cost per accepted image rather than assuming identical quality labels imply identical cost or consistency.
@@ -108,8 +108,9 @@ For an authorised visual evaluation, use a separate `WARDROBE_DATA_DIR` and expl
 To compare GPT Image 2.5 and 2.6, restart the app between configurations with the same separate data directory, so telemetry collects both:
 
 ```sh
-# Baseline
-OPENAI_IMAGE_MODEL=gpt-image-2.5-sunburst
+# Baseline. Set both: .env.example sets them, and they take precedence over OPENAI_IMAGE_MODEL.
+OPENAI_MODELED_MODEL=gpt-image-2.5-sunburst
+OPENAI_GARMENT_MODEL=gpt-image-2.5-sunburst
 
 # Candidate. Repeat with each complexity under test; unset uses the model's default (high).
 OPENAI_MODELED_MODEL=gpt-image-2.6-sunburst

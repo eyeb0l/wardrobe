@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
-import os from 'node:os';
+import { outsideGitTmp } from './test-helpers/outside-git-tmp.mjs';
 import path from 'node:path';
 import { initBackup, openBackup, withBackupLock, exportBackup, verifyBackup, readSnapshot, listSnapshots, restoreLocal, restoreCloud, backupStatus, pruneBackups } from './backup-core.mjs';
 import { parseBackupArgs } from './wardrobe-backup.mjs';
 
 async function fixture(t) {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(),'wardrobe-backup-test-'));
+  const dir = await outsideGitTmp('wardrobe-backup-test-');
   t.after(() => fs.rm(dir,{recursive:true,force:true}));
   const opts = { repo:path.join(dir,'backup'), keyFile:path.join(dir,'key') };
   await initBackup(opts); const repo = await openBackup(opts);

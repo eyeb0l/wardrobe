@@ -18,11 +18,11 @@ Website imports read public HTTP(S) pages without logging in or running page Jav
 
 ## Difficult detections
 
-For difficult detections, choose **Retry with Sol** in crop review or after a no-clothing result. This paid retry uses Sol at medium effort; review its candidates before replacing the crop. Initial detection uses GPT-6.1 Terra by default ([evaluation](vision-gpt6-detection-evaluation.md)). See [retry behaviour and limits](terra-detection-retry.md).
+For difficult detections, choose **Retry with Sol** in crop review or after a no-clothing result. This paid retry uses Sol at medium effort; review its candidates before replacing the crop. Initial detection uses GPT-6.1 Terra by default ([evaluation](https://github.com/eyeb0l/wardrobe/blob/47649bb/docs/vision-gpt6-detection-evaluation.md)). See [retry behaviour and limits](https://github.com/eyeb0l/wardrobe/blob/47649bb/docs/terra-detection-retry.md).
 
 ## Cutouts
 
-New generated cutouts request a transparent PNG from Sunburst, then correct near-opaque garment interiors locally before normal review. Light/dark backgrounds and zoom help inspect edges and details. Older chroma-key jobs retain their automatic and manual edge cleanup controls. Both paths resume from saved bytes without another generation charge; saved wardrobe images are not changed retroactively. See [automatic garment cleanup](automatic-garment-cleanup.md) for checks and recovery behaviour.
+New generated cutouts request a transparent PNG from Sunburst, then correct near-opaque garment interiors locally before normal review. Light/dark backgrounds and zoom help inspect edges and details. Older chroma-key jobs retain their automatic and manual edge cleanup controls. Both paths resume from saved bytes without another generation charge; saved wardrobe images are not changed retroactively. See [automatic garment cleanup](https://github.com/eyeb0l/wardrobe/blob/47649bb/docs/automatic-garment-cleanup.md) for checks and recovery behaviour.
 
 ### Restarts and interrupted generation
 

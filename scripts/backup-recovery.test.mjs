@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { outsideGitTmp } from './test-helpers/outside-git-tmp.mjs';
 import path from 'node:path';
 import test from 'node:test';
 import { isBackupPath, prepareRestore, RESTORE_PAUSED_MESSAGE } from './backup-recovery.mjs';
@@ -41,7 +41,7 @@ const taskFile = (state = 'pending', id = randomUUID()) => jsonFile(`.tasks/${id
 });
 
 async function restoreFixture(t, files) {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'wardrobe-restored-'));
+  const root = await outsideGitTmp('wardrobe-restored-');
   t.after(() => rm(root, { recursive: true, force: true }));
   for (const file of files) {
     const destination = path.join(root, file.name);

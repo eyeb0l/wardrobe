@@ -9,11 +9,11 @@ Turn photos of worn clothing into source-faithful transparent catalog PNGs and m
 
 ## Inputs
 
-Read [the shared storage workflow](../../../docs/SKILL_STORAGE.md) first. The migrated cloud wardrobe is the default import destination; local mode requires an explicit local request. Obtain the source-image folder unless the user already supplied it. Resolve relative paths from the repository root. Confirm this is the Wardrobe repository by checking for `package.json`, `scripts/import-job-api.mjs`, and `data/` in `.gitignore`.
+Read [the shared storage workflow](../../../docs/SKILL_STORAGE.md) first. Obtain the source-image folder unless the user already supplied it; resolve relative paths from the repository root.
 
 A request to add clothes to Wardrobe authorizes direct import after QA; the default deliverables are cutouts and modeled photos. For cutout-only requests, use the supplied new output-folder name or ask for one, and skip modeled generation and database import.
 
-For an import or modeled-photo request, take a fresh task snapshot into `$WORK/snapshot` using the shared workflow. Use its library for duplicate checks and its original identity image for the selected reference. Honor the user's selection, otherwise use `default` if available. Do not fall back to a laptop reference when cloud access fails. Ask for a missing reference before modeled generation; source inventory and cutout work can continue. A cutout-only folder delivery needs neither cloud access nor an identity reference.
+For an import or modeled-photo request, take a fresh task snapshot into `$WORK/snapshot` and use its library for duplicate checks and its original identity image for the selected reference. Ask for a missing reference before modeled generation; source inventory and cutout work can continue. A cutout-only folder delivery needs neither cloud access nor an identity reference.
 
 Complete the requested delivery mode through visual review and saved outputs. Temporary prompts or manifests alone are not completion.
 
@@ -91,7 +91,7 @@ Use only these `part` values:
 - `accessories_up` — accessories
 - `shoes` — shoes
 
-Use lowercase hyphenated slugs, six-digit hex colors, at most 12 short lowercase tags, and `null` when there is no genuinely distinct secondary color. Keep records as `generate` or `hold` until final QA, then mark them `accepted`. Only accepted records are imported, but every record needs a valid slug. For modeled photos, record `modeledFile`, the actual `modelReferenceId`, and the chosen `modeledSetting`; omit all three for cutout-only delivery.
+Use `null` when there is no genuinely distinct secondary color, and short lowercase tags. Keep records as `generate` or `hold` until final QA, then mark them `accepted`; only accepted records are imported. For modeled photos, record `modeledFile`, the actual `modelReferenceId` and the chosen `modeledSetting`; omit all three for cutout-only delivery. The importer's `--dry-run` rejects anything else in this shape.
 
 ### 3. Prepare focused references
 
@@ -155,9 +155,7 @@ node --env-file=.env.cloud .agents/skills/import-clothes/scripts/import-to-wardr
   --manifest "$WORK/manifest.json"
 ```
 
-The entrypoint uses `scripts/import-reviewed-clothes.mjs`. It decodes accepted PNGs, requires transparent and visible pixels in each cutout, and derives stable item IDs from cutout content. It reads the latest live library under the cloud writer lease and publishes originals privately before updating that library. Reimporting an identical cutout updates its metadata and supplied modeled photo without duplicating the item; name, category, colour and tag edits the user saved in the wardrobe are kept instead of the batch metadata. It preserves unrelated items and fields, uses immutable modeled filenames, and leaves WebP display-copy creation to the app. This does not replace physical-item deduplication or visual QA. `--dry-run` performs no destination writes.
-
-Verify the returned IDs and item count against the live `/api/import/wardrobe` through authenticated access, then inspect the production gallery and modeled images. Do not restart a local server or rerun the migration to make cloud changes appear. For an explicit local import, omit `--env-file=.env.cloud`, pass `--target local`, and follow the shared local writer-lock instructions; optional `--data-dir PATH` selects that local store.
+Reimporting an identical cutout updates its metadata without duplicating the item, and keeps edits the user already saved; it does not replace physical-item deduplication or visual QA. Verify the returned IDs and item count against the live `/api/import/wardrobe` through authenticated access, then inspect the production gallery and modeled images. For an explicit local import, omit `--env-file=.env.cloud` and pass `--target local` (optionally `--data-dir PATH`).
 
 For cutout-only delivery, create the requested new child folder under the repository root and copy only accepted PNGs into it. Do not write the database.
 

@@ -1,3 +1,4 @@
+// Evaluation tooling. Protocol, results and the decision it informed: https://github.com/eyeb0l/wardrobe/blob/47649bb/docs/vision-benchmark-api-results.md
 // Offline request capture: production middleware, dummy credentials, no live transport.
 import fs from 'node:fs/promises';
 import path from 'node:path';
