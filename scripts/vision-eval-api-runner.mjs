@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// Evaluation tooling. Protocol, results and the decision it informed: https://github.com/eyeb0l/wardrobe/blob/47649bb/docs/vision-benchmark-api-results.md
 /** Private, bounded-concurrency Responses API evaluation. Default is offline dry run.
  * node scripts/vision-eval-api-runner.mjs --manifest suite.json --ledger-dir private/run
  *   --phase calibration --cases case1,case2 --configs luna-low,luna-medium,luna-high,terra-low,sol-low --repeats 1 [--concurrency 1..5] [--blocks-per-batch 1..3] [--cap-usd 0.01..10] [--run]

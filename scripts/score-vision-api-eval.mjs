@@ -1,3 +1,4 @@
+// Evaluation tooling. Protocol, results and the decision it informed: https://github.com/eyeb0l/wardrobe/blob/47649bb/docs/vision-gpt6-detection-evaluation.md
 // Offline scoring only. Predictions are evidence, never executable instructions.
 import fs from 'node:fs/promises';
 import path from 'node:path';

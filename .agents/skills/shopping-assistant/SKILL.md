@@ -11,7 +11,7 @@ Help the user decide what is worth adding to their wardrobe. Use the same eviden
 
 Follow the user's shopping brief, including any budget, size, region, occasion, materials or preferred sites already supplied. Ask only for missing details that materially change the decision; a missing price does not prevent a visual assessment.
 
-Resolve this Wardrobe repository from the working directory or the location of this project skill. Check for `scripts/shopping-api.mjs` and `data/` in `.gitignore`. Read [the shared storage workflow](../../../docs/SKILL_STORAGE.md) first; use a fresh cloud task snapshot and the current visible app state by default, never the stale local migration copy. Local mode requires an explicit local request. Read [references/assessment.md](references/assessment.md) for current wardrobe/reference resolution, image preparation and the assessment criteria.
+Read [the shared storage workflow](../../../docs/SKILL_STORAGE.md) first and use a fresh task snapshot. Read [references/assessment.md](references/assessment.md) for current wardrobe/reference resolution, image preparation and the assessment criteria.
 
 Choose the mode from the request:
 

@@ -30,19 +30,4 @@ Uploads create review candidates. **Approve** / **Accept into collection** saves
 
 ## API and implementation
 
-Send a JSON body with `imageDataUrl` to the appropriate endpoint:
-
-```text
-POST /api/import/jobs/:id/stages/modeled/upload
-POST /api/outfits/jobs/:jobId/outfits/:outfitId/upload
-```
-
-```json
-{ "imageDataUrl": "data:image/png;base64,..." }
-```
-
-Prepared JPEG and WebP data URLs are also accepted. Prepared bytes are capped at 2 MB and the JSON body at 3 MB. Direct API clients must supply a correctly shaped image; HEIC conversion and crop preparation belong on the client.
-
-Keep these routes inside the existing mutation locks, storage adapter and approval flow. Do not write uploads directly to the saved library or collection. Preserve originals and serve compressed copies through the display-image routes. Prompt copying must use the recorded attempt prompt, not just the editable correction field.
-
-Shared limits live in [`shared/modeled-upload.mjs`](../shared/modeled-upload.mjs), server normalisation in [`scripts/modeled-upload.mjs`](../scripts/modeled-upload.mjs), and browser crop preparation in [`src/modeled-crop-image.mjs`](../src/modeled-crop-image.mjs).
+The upload routes are in `scripts/import-job-api.mjs` and `scripts/outfit-api.mjs`, limits in [`shared/modeled-upload.mjs`](../shared/modeled-upload.mjs), server normalisation in [`scripts/modeled-upload.mjs`](../scripts/modeled-upload.mjs) and browser crop preparation in [`src/modeled-crop-image.mjs`](../src/modeled-crop-image.mjs). An upload is a candidate like a generated photo: it enters the wardrobe or collection only through approval.

@@ -15,9 +15,9 @@ For a modeled collection, completion means the requested number of reviewed imag
 
 ## Choose the live context
 
-Read [the shared storage workflow](../../../docs/SKILL_STORAGE.md) first. Use the migrated cloud wardrobe by default; local mode is only for an explicit local request. Take a fresh task snapshot into `$WORK/snapshot`, then use that copy's `library.json`, `outfits.json`, original cutouts, and selected identity reference. Do not curate from the repository's old `data/` snapshot or treat local saves as production updates.
+Read [the shared storage workflow](../../../docs/SKILL_STORAGE.md) first and take a fresh task snapshot into `$WORK/snapshot`. Curate from that copy's `library.json`, `outfits.json`, original cutouts and selected identity reference, never from the repository's old `data/`.
 
-Read and follow the built-in `imagegen` skill before generation. Require enough distinct top-and-bottom combinations and the user's selected reference (default when no other is selected). Preserve original reference files. Keep task files and generated images outside the live store and Git. Suggestions-only work does not require generating or saving photographs.
+Read and follow the built-in `imagegen` skill before generation. Keep task files and generated images outside the live store and Git. Suggestions-only work does not require generating or saving photographs.
 
 ## Parallel work
 
@@ -27,25 +27,19 @@ Assign each worker a disjoint set of outfit IDs plus the exact identity and garm
 
 ## 1. Inspect the wardrobe
 
-Read `$WORK/snapshot/library.json` and `$WORK/snapshot/outfits.json`. Use the shared metadata in that fresh snapshot; hidden and deleted items are excluded automatically. Reserve every existing outfit ID, including records with `status: "removed"`: those are looks the user removed from the collection, kept so they can be restored, and reusing their IDs makes the save fail. Reserve the top-and-bottom pairs of `accepted` outfits only, so the new batch adds distinct looks without replacing saved outfits; a removed look's pair may be used again. Leave removed looks out of garment-usage balancing and styling inspiration. Preserve all existing records and unknown fields. Resolve `/api/import/library/FILENAME` assets to `$WORK/snapshot/imported/FILENAME`, preserving the saved garment IDs. Use originals, not WebP display copies. Group items by:
-
-- `upperbody` — tops
-- `wholebody_up` — jackets and outer layers
-- `lowerbody` — bottoms
-- `accessories_up` — optional accessories
-- `shoes` — optional shoes
+Read `$WORK/snapshot/library.json` and `$WORK/snapshot/outfits.json`. A garment's `/api/import/library/FILENAME` image is `$WORK/snapshot/imported/FILENAME`. Parts are `upperbody` (tops), `lowerbody` (bottoms), `wholebody_up` (outer layers), `shoes` and `accessories_up`; dresses are not supported here. Looks with `status: "removed"` were taken out by the user: leave them out of garment-usage balancing and styling inspiration.
 
 Create checkerboard contact sheets of at most 12 garment cutouts and inspect them. Use both metadata and visual evidence; do not style from filenames or colors alone.
 
 When the user asks to include a particular piece (for example, “make three outfits with my navy button-front blouse”), resolve the name, description, image, or supplied garment ID against this fresh inventory and inspected cutouts. If several pieces match, ask which one; if it is hidden, deleted, unsupported (such as a dress in the current top-and-bottom workflow), or missing, explain and ask for another piece. Never silently substitute a similar garment. Record its exact garment ID as required for the batch.
 
-Include the required garment in every outfit's `garmentIds`, reference list, generation prompt, and visual review. The repeat is intentional: diversify the other pieces instead. For a required top or bottom, count only unused pairs containing that piece when deciding the maximum useful count; for an outer layer, shoes, or accessory, the usual unused base-pair limit still applies. Preserve the requirement through retries and saving. If the user asks for different pieces in different looks, follow that explicit scope instead of including every named piece in every look.
+Include the required garment in every look and check it in every visual review; pass `--require GARMENT_ID` to the plan check and the save. The repeat is intentional: diversify the other pieces instead. For a required top or bottom, only unused pairs containing that piece count towards the maximum useful number of looks. If the user asks for different pieces in different looks, follow that scope instead.
 
 If the wardrobe cannot support the requested number of genuinely distinct outfits, tell the user the maximum useful count and ask whether to continue with that number.
 
 ## 2. Curate the combinations
 
-Each outfit contains exactly one top and one bottom, with an optional jacket, shoes, and restrained accessory.
+Each outfit is one top and one bottom, with an optional outer layer, shoes and restrained accessory.
 
 You may add simple unpatterned black or brown tights, sheer or opaque, when seasonally or stylistically appropriate, even without a wardrobe item. Treat them as optional styling basics alongside invisible basics such as socks; plain neutral shoes remain allowed when no shoes were selected. Do not invent other visible garments or accessories. Note any added tights and their color/opacity in the outfit reason and generation prompt, without fabricating garment IDs or counting tights variants as distinct wardrobe combinations.
 
@@ -82,13 +76,15 @@ Use the temporary `$WORK` directory established by the snapshot workflow. Build 
 }
 ```
 
-Set `modelReferenceId` to the selected reference and use unused lowercase hyphenated outfit IDs. Each top-and-bottom pair must be unique across the new batch and accepted saved outfits; changing outerwear, shoes, accessories, tights, names or settings does not create a new pair. The manifest contains only the new batch, whose count is separate from the saved collection total.
+The manifest holds only the new batch. Changing the outer layer, shoes, accessory, tights, name or setting does not make a new look: each needs its own top-and-bottom pair. Check the plan against the live wardrobe before generating anything; it rejects reused IDs (removed looks included), repeated pairs, missing or hidden garments, wrong composition and bad image names or reference IDs:
+
+```sh
+node --env-file=.env.cloud scripts/save-outfit-collection.mjs "$WORK/outfits.json" --target cloud --plan-only [--require GARMENT_ID]
+```
 
 ## 3. Prepare references and prompts
 
-For each outfit, order references as identity, exact top, exact bottom, then any selected outer layer, shoes, or accessory. Include every selected wardrobe garment and no unrelated references; added styling basics need no reference.
-
-Read [references/outfit-image-prompt.md](references/outfit-image-prompt.md) and fill its template from the exact outfit record. Inspect every outer-layer reference before choosing the layered clause; never infer a zipper, buttons, placket, opening, or closure.
+Render each prompt with the app's own builder, so the skill and the app send the same prompt: `node scripts/outfit-prompt.mjs OUTFIT.json` (run it without arguments for the input format). It prints the reference order after the identity image; attach exactly those garments, and nothing for added styling basics. Inspect every outer layer before setting `outerLayerConstruction`; never infer a zipper, buttons, placket, opening or closure. On a retry, pass the problem as `correction`.
 
 Rotate restrained warm, natural settings across the collection while keeping one cohesive editorial art direction.
 
@@ -127,11 +123,11 @@ node --env-file=.env.cloud scripts/save-outfit-collection.mjs \
   "$WORK/outfits.json" --target cloud
 ```
 
-The helper preserves previous records and unknown fields, validates current garment IDs, and uses the cloud writer lease. Images get immutable content-hash filenames. An identical rerun is safe; a conflicting outfit ID is rejected. Do not stop the hosted app, write a local manifest as a substitute, or rerun the initial migration.
+An identical rerun is safe. Do not stop the hosted app or write a manifest by hand as a substitute.
 
 Read the returned `outfits` and `manifestPath`, verify the new batch has the requested count of unique accepted records, and inspect the original results and the authenticated production `/outfits` gallery. Check that prior records remain present; removed looks stay out of the gallery and appear under **Removed looks**. The gallery total can exceed the requested batch count. If saving or verification fails, keep the staged batch, reconcile the current store, and complete only the missing work; do not regenerate already accepted photographs merely because a save was uncertain.
 
-For an explicit local request, omit `--env-file=.env.cloud`, pass `--target local`, and follow the shared workflow's local writer-lock instructions. Local saving does not update production.
+For an explicit local request, omit `--env-file=.env.cloud` and pass `--target local`.
 
 ## Finish
 
