@@ -13,11 +13,9 @@ node --env-file=.env.cloud scripts/skill-snapshot.mjs --target cloud --out "$WOR
 
 The ignored `.env.cloud` holds the production `DATABASE_URL` and `BLOB_READ_WRITE_TOKEN`. Never print their values, put them in commands or commit the file. If they are missing, ask for access or use the signed-in app; do not create another database, weaken Vercel protection or copy a stale library into production. `--reuse PREVIOUS_SNAPSHOT` avoids downloading unchanged originals again.
 
-The snapshot holds `library.json` (visible pieces only), `imported/` originals, `outfits.json`, and `model-reference.png` (ID `default`) plus any `model-reference-N.png` (ID `model-reference-N`). Removed looks in `outfits.json` keep their IDs reserved but free their top-and-bottom pair. Use the user's chosen reference, otherwise `default`, and say which you used; if it is missing, ask rather than substituting another person. Hidden pieces are left out on purpose: do not bring them back because their files still exist.
-
 ## Images and privacy
 
-Generate and save from original PNGs, never the WebP display copies, and never make a Blob URL public. Keep snapshots, references, personal photos, generated results and credentials outside the repository. Generation sends the selected references to the image provider; it is not local-only processing.
+Use the user's chosen model reference, otherwise `default`, and say which you used; if it is missing, ask rather than substituting another person. Generate and save from original PNGs, never the WebP display copies, and never make a Blob URL public. Keep snapshots, references, personal photos, generated results and credentials outside the repository. Generation sends the selected references to the image provider; it is not local-only processing.
 
 ## Save reviewed results
 

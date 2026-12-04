@@ -62,7 +62,12 @@ export async function saveOutfitCollection({ dataDir, stagedManifestPath, store,
     if (planOnly) {
       const reused = staged.outfits.filter((outfit) => existing.has(outfit.id)).map((outfit) => outfit.id);
       if (reused.length) throw new Error(`Outfit IDs already used in the collection (including removed looks): ${reused.join(", ")}. Choose new IDs.`);
-      return { planOnly, valid: staged.outfits.length, outfits: staged.outfits.map(({ id, garmentIds }) => ({ id, garmentIds })) };
+      return {
+        planOnly,
+        valid: staged.outfits.length,
+        outfits: staged.outfits.map(({ id, garmentIds }) => ({ id, garmentIds })),
+        note: "Plan check only: this command wrote nothing to the wardrobe and generates no images.",
+      };
     }
     const additions = [];
     const saved = [];

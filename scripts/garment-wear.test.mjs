@@ -83,7 +83,8 @@ test('invalid dates, pieces, request IDs, offsets and origins fail atomically', 
   const h = await harness(t), file = path.join(h.dataDir, 'outfits.json');
   const before = await readFile(file, 'utf8'), body = payload();
   for (const date of ['', null, '2026-02-30', '9999-01-01', '1800-01-01', '2026-1-01']) await h.request('POST', route, { ...body, date }, 400);
-  for (const garmentIds of [[], ['top-1', 'top-1'], [null], ['../top'], 'top-1', null]) await h.request('POST', route, { ...body, garmentIds }, 400);
+  const tooMany = Array.from({ length: 2001 }, (_, index) => `piece-${index}`);
+  for (const garmentIds of [[], ['top-1', 'top-1'], [null], ['../top'], 'top-1', null, tooMany]) await h.request('POST', route, { ...body, garmentIds }, 400);
   for (const requestId of ['', null, [body.requestId], 'invalid']) await h.request('POST', route, { ...body, requestId }, 400);
   for (const timezoneOffset of [undefined, null, '0', 1.5, -841, 721]) await h.request('POST', route, { ...body, timezoneOffset }, 400);
   await h.request('POST', route, body, 403, { origin: 'https://other.invalid' });

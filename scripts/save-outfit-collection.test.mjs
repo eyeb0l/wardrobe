@@ -206,7 +206,12 @@ test("a planned batch is checked before any image exists and nothing is written"
   await writeFile(h.stagedManifestPath, JSON.stringify({ version: 1, outfits: planned }));
   await rm(path.join(h.stage, "outfit-images"), { recursive: true });
   const before = await readFile(path.join(h.dataDir, "outfits.json"), "utf8");
-  assert.deepEqual(await h.save({ planOnly: true }), { planOnly: true, valid: 2, outfits: planned.map(({ id, garmentIds }) => ({ id, garmentIds })) });
+  assert.deepEqual(await h.save({ planOnly: true }), {
+    planOnly: true,
+    valid: 2,
+    outfits: planned.map(({ id, garmentIds }) => ({ id, garmentIds })),
+    note: "Plan check only: this command wrote nothing to the wardrobe and generates no images.",
+  });
   await assert.rejects(h.save(), /accepted outfits only/);
   await writeFile(h.stagedManifestPath, JSON.stringify({ version: 1, outfits: [{ ...planned[0], garmentIds: ["top-1", "bottom-1"] }] }));
   await assert.rejects(h.save({ planOnly: true }), /repeats a top-and-bottom pair/);

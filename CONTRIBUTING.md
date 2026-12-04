@@ -7,10 +7,11 @@ npm ci
 npm test               # Node tests, plus the repository rules in scripts/repo-hygiene.test.mjs
 npm run check          # Vite frontend build
 npm run build:vercel   # hosted build: run it for server, routing, dependency or packaging changes
-npm run test:browser   # desktop and mobile Chromium
+npm run test:browser   # desktop and mobile Chromium; prints where screenshots and traces are saved
+npm run test:browser -- tests/browser/NAME.spec.mjs --project=desktop   # one file and viewport
 ```
 
-CI runs all of these; see [Testing](docs/TESTING.md) for browser artifacts and what the checks can't decide.
+CI runs all of these. Tests mock every model provider: they prove request shape and recovery, not image quality, so prompt or model changes also need the visual comparison in [model-migration.md](docs/model-migration.md).
 
 ## Code and storage boundaries
 

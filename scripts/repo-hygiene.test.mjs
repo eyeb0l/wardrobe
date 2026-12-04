@@ -97,3 +97,17 @@ test("only reviewed modules write the live library.json or outfits.json", skip, 
   });
   assert.deepEqual(writers.filter((file) => !reviewed.includes(file)), []);
 });
+
+test("CI keeps the job names that branch protection requires", () => {
+  // Branch protection on main requires these checks; it lives in GitHub settings, not in this file,
+  // so renaming or removing a job also needs a settings change or every pull request stays blocked.
+  const jobs = [...read(".github/workflows/ci.yml").matchAll(/^ {2}([\w-]+):\s*$/gm)].map((match) => match[1]);
+  for (const job of ["build", "hosted", "browser"]) assert.ok(jobs.includes(job), `ci.yml must keep the "${job}" job required by branch protection on main.`);
+});
+
+test("test commands are documented once, in CONTRIBUTING.md", skip, () => {
+  // Agents told to "document the test commands" otherwise add a new testing doc on each task.
+  const commands = /npm run test:browser|npx playwright install|npm run test\b/;
+  const elsewhere = markdown.filter((file) => file !== "CONTRIBUTING.md" && commands.test(read(file)));
+  assert.deepEqual(elsewhere, [], "Update the commands in CONTRIBUTING.md instead of repeating them in another document.");
+});
