@@ -13,7 +13,11 @@ import { saveOutfitCollection } from "./save-outfit-collection.mjs";
 import { acquireOutfitStoreLock } from "./outfit-store-lock.mjs";
 
 const execFileAsync = promisify(execFile);
-const outfit = (id) => ({ id, name: `Look ${id}`, occasion: ["casual"], garmentIds: ["top-1", "bottom-1"], reason: "Balanced colors", setting: "Stone courtyard", status: "accepted", image: `outfit-images/${id}.png` });
+// Each look gets its own top-and-bottom pair unless a test asks for a clash.
+const bottoms = { "old-look": "bottom-1", "new-look": "bottom-2" };
+const outfit = (id, garmentIds = ["top-1", bottoms[id] || "bottom-3"]) => ({ id, name: `Look ${id}`, occasion: ["casual"], garmentIds, reason: "Balanced colors", setting: "Stone courtyard", status: "accepted", image: `outfit-images/${id}.png`, modelReferenceId: "default" });
+const library = [["top-1", "upperbody"], ["top-2", "upperbody"], ["dress-1", "dresses"], ["bottom-1", "lowerbody"], ["bottom-2", "lowerbody"], ["bottom-3", "lowerbody"], ["jacket-1", "wholebody_up"], ["hidden-top", "upperbody", true]]
+  .map(([id, part, hidden]) => ({ id, name: id, part, image: `/api/import/library/${id}.png`, ...(hidden ? { hidden } : {}) }));
 async function fixture(t, { existing = true } = {}) {
   const root = await fs.realpath(await mkdtemp(path.join(os.tmpdir(), "wardrobe-save-collection-")));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -26,6 +30,7 @@ async function fixture(t, { existing = true } = {}) {
   const first = { ...outfit("old-look"), futureMetadata: { rating: 3 } };
   const manifest = { version: 1, futureCollectionField: { keep: true }, outfits: existing ? [first] : [] };
   await writeFile(path.join(dataDir, "outfits.json"), JSON.stringify(manifest));
+  await writeFile(path.join(dataDir, "library.json"), JSON.stringify(library));
   if (existing) await writeFile(path.join(dataDir, first.image), bytes);
   const stagedManifestPath = path.join(stage, "outfits.json");
   async function staging(items = [outfit("new-look")], content = bytes) {
@@ -34,7 +39,7 @@ async function fixture(t, { existing = true } = {}) {
   }
   await staging();
   return { root, dataDir, stage, stagedManifestPath, manifest, first, bytes, image, staging,
-    save: () => saveOutfitCollection({ dataDir, stagedManifestPath }),
+    save: (options = {}) => saveOutfitCollection({ dataDir, stagedManifestPath, ...options }),
     read: async () => JSON.parse(await readFile(path.join(dataDir, "outfits.json"), "utf8")),
   };
 }
@@ -132,7 +137,78 @@ test("staging symlink escapes and live writer ownership are rejected", async (t)
 test("CLI honors WARDROBE_DATA_DIR without touching repository data", async (t) => {
   const h = await fixture(t);
   const script = new URL("./save-outfit-collection.mjs", import.meta.url);
-  const { stdout } = await execFileAsync(process.execPath, [script.pathname, h.stagedManifestPath], { env: { ...process.env, WARDROBE_DATA_DIR: h.dataDir } });
+  const env = { ...process.env, WARDROBE_DATA_DIR: h.dataDir };
+  await assert.rejects(execFileAsync(process.execPath, [script.pathname, h.stagedManifestPath], { env }), /Select --target cloud or --target local explicitly/);
+  const { stdout } = await execFileAsync(process.execPath, [script.pathname, h.stagedManifestPath, "--target", "local"], { env });
   assert.equal(JSON.parse(stdout).added, 1);
   assert.equal((await h.read()).outfits.length, 2);
+});
+
+test("outfits need one top and one bottom from visible wardrobe pieces", async (t) => {
+  const h = await fixture(t);
+  for (const [garmentIds, message] of [
+    [["top-1", "top-2"], /exactly one top and bottom/],
+    [["top-1"], /distinct local garment IDs/],
+    [["top-1", "bottom-2", "jacket-1", "jacket-1"], /Invalid outfits\[0\]\.garmentIds/],
+    [["hidden-top", "bottom-2"], /is hidden/],
+    [["top-1", "missing"], /no longer in the live wardrobe/],
+    [["top-1", "bottom-2", "dress-1"], /cannot be used in outfits \(such as a dress\)/],
+  ]) {
+    await h.staging([outfit("new-look", garmentIds)]);
+    await assert.rejects(h.save(), message);
+  }
+  assert.deepEqual(await h.read(), h.manifest);
+});
+
+test("a new look needs a top-and-bottom pair no accepted look or earlier staged look uses", async (t) => {
+  const h = await fixture(t);
+  await h.staging([outfit("new-look", ["top-1", "bottom-1", "jacket-1"])]);
+  await assert.rejects(h.save(), /repeats a top-and-bottom pair/);
+  await h.staging([outfit("new-look"), outfit("third-look", ["bottom-2", "top-1"])]);
+  await assert.rejects(h.save(), /repeats a top-and-bottom pair/);
+  assert.deepEqual(await h.read(), h.manifest);
+  // A removed look frees its pair, but its ID stays reserved.
+  const removed = { ...h.manifest, outfits: [{ ...h.first, status: "removed", removedAt: new Date().toISOString() }] };
+  await writeFile(path.join(h.dataDir, "outfits.json"), JSON.stringify(removed));
+  await h.staging([outfit("new-look", ["top-1", "bottom-1"])]);
+  assert.equal((await h.save()).added, 1);
+  await h.staging([outfit("old-look", ["top-2", "bottom-3"])]);
+  await assert.rejects(h.save({ planOnly: true }), /already used in the collection \(including removed looks\): old-look/);
+});
+
+test("staged IDs, image names and references follow the collection's conventions", async (t) => {
+  const h = await fixture(t);
+  for (const [record, message] of [
+    [{ ...outfit("new-look"), id: "New_Look", image: "outfit-images/New_Look.png" }, /Invalid outfits\[0\]\.id/],
+    [{ ...outfit("new-look"), id: "new--look", image: "outfit-images/new--look.png" }, /lowercase words joined by single hyphens/],
+    [{ ...outfit("new-look"), image: "outfit-images/other.png" }, /image path outfit-images\/new-look\.png/],
+    [{ ...outfit("new-look"), modelReferenceId: undefined }, /modelReferenceId/],
+    [{ ...outfit("new-look"), modelReferenceId: "reference-2" }, /modelReferenceId/],
+  ]) {
+    await writeFile(path.join(h.stage, record.image), h.bytes);
+    await writeFile(h.stagedManifestPath, JSON.stringify({ version: 1, outfits: [record] }));
+    await assert.rejects(h.save(), message);
+  }
+});
+
+test("a required piece must appear in every look of the batch", async (t) => {
+  const h = await fixture(t);
+  await h.staging([outfit("new-look", ["top-2", "bottom-2"]), outfit("third-look", ["top-1", "bottom-3"])]);
+  await assert.rejects(h.save({ requiredGarmentId: "top-2" }), /third-look must include the required garment top-2/);
+  await assert.rejects(h.save({ requiredGarmentId: "hidden-top" }), /required garment hidden-top is hidden/);
+  await h.staging([outfit("new-look", ["top-2", "bottom-2"]), outfit("third-look", ["top-2", "bottom-3", "jacket-1"])]);
+  assert.equal((await h.save({ requiredGarmentId: "top-2" })).added, 2);
+});
+
+test("a planned batch is checked before any image exists and nothing is written", async (t) => {
+  const h = await fixture(t);
+  const planned = [{ ...outfit("new-look"), status: "planned" }, { ...outfit("third-look"), status: "planned" }];
+  await writeFile(h.stagedManifestPath, JSON.stringify({ version: 1, outfits: planned }));
+  await rm(path.join(h.stage, "outfit-images"), { recursive: true });
+  const before = await readFile(path.join(h.dataDir, "outfits.json"), "utf8");
+  assert.deepEqual(await h.save({ planOnly: true }), { planOnly: true, valid: 2, outfits: planned.map(({ id, garmentIds }) => ({ id, garmentIds })) });
+  await assert.rejects(h.save(), /accepted outfits only/);
+  await writeFile(h.stagedManifestPath, JSON.stringify({ version: 1, outfits: [{ ...planned[0], garmentIds: ["top-1", "bottom-1"] }] }));
+  await assert.rejects(h.save({ planOnly: true }), /repeats a top-and-bottom pair/);
+  assert.equal(await readFile(path.join(h.dataDir, "outfits.json"), "utf8"), before);
 });

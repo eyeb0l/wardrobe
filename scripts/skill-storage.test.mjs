@@ -95,9 +95,34 @@ test('skill re-imports refresh images but keep wardrobe edits, category and posi
   assert.equal(record.modeledImage,'/api/import/library/'+second.items[0].modeledAssetName,'the new modelled photo is still published');
 });
 
+// Outfits need a top and a bottom: make the fixture's item a top and add trousers.
+async function addBottom(h){
+  await h.store.withLease(async()=>{
+    const records=JSON.parse(await h.store.readFile(CLOUD_ROOT+'/library.json','utf8'));
+    records[0].part='upperbody';records.push({id:'trousers',name:'Trousers',part:'lowerbody',image:'/api/import/library/trousers.png'});
+    await h.store.writeFile(CLOUD_ROOT+'/library.json',JSON.stringify(records));
+  });
+}
+
+test('import manifests reject misspelt statuses, partial modelled photos and too many tags before any write',async t=>{
+  const h=await setup(t);
+  const manifest=JSON.parse(await fs.readFile(h.options.manifest,'utf8'));const item=manifest.items[0];
+  for(const [change,message] of [
+    [{status:'acepted'},/status must be one of generate, hold, accepted/],
+    [{modelReferenceId:undefined},/modeledFile and modelReferenceId together/],
+    [{modeledFile:undefined,modelReferenceId:undefined,modeledSetting:'a park'},/modeledSetting needs a modeledFile/],
+    [{tags:Array.from({length:13},(_,i)=>'tag-'+i)},/at most 12 tags/],
+  ]){
+    await fs.writeFile(h.options.manifest,JSON.stringify({...manifest,items:[{...item,...change}]}));
+    await assert.rejects(importReviewedClothes(h.options),message);
+  }
+  assert.equal(JSON.parse(await h.store.readFile(CLOUD_ROOT+'/library.json','utf8')).length,1);
+});
+
 test('cloud outfit save is additive, dry-run has no writes, conflicts and stale garments fail',async t=>{
   const h=await setup(t), staged=h.root+'/outfits.json';
-  const outfit={id:'reviewed',name:'Reviewed',occasion:['casual'],garmentIds:['owned'],reason:'Original garment',status:'accepted',image:'outfit-images/reviewed.png',modelReferenceId:'default'};
+  await addBottom(h);
+  const outfit={id:'reviewed',name:'Reviewed',occasion:['casual'],garmentIds:['owned','trousers'],reason:'Original garment',status:'accepted',image:'outfit-images/reviewed.png',modelReferenceId:'default'};
   await fs.writeFile(h.root+'/outfit-images/reviewed.png',h.opaque);await fs.writeFile(staged,JSON.stringify({version:1,outfits:[outfit]}));
   const options={dataDir:CLOUD_ROOT,store:h.store,stagedManifestPath:staged};const count=h.objects.size;
   assert.equal((await saveOutfitCollection({...options,dryRun:true})).added,1);assert.equal(h.objects.size,count);
@@ -105,7 +130,8 @@ test('cloud outfit save is additive, dry-run has no writes, conflicts and stale 
   const saved=JSON.parse(await h.store.readFile(CLOUD_ROOT+'/outfits.json','utf8'));assert.equal(saved.custom,'keep');
   assert.deepEqual(await h.store.readFile(CLOUD_ROOT+'/outfit-images/'+path.basename(saved.outfits[0].image)),h.opaque);
   await fs.writeFile(staged,JSON.stringify({version:1,outfits:[{...outfit,name:'Conflicting'}]}));await assert.rejects(saveOutfitCollection(options),{status:409});
-  await fs.writeFile(staged,JSON.stringify({version:1,outfits:[{...outfit,id:'another',garmentIds:['missing']}]}));await assert.rejects(saveOutfitCollection(options),/no longer in the live wardrobe/);
+  await fs.writeFile(h.root+'/outfit-images/another.png',h.opaque);
+  await fs.writeFile(staged,JSON.stringify({version:1,outfits:[{...outfit,id:'another',image:'outfit-images/another.png',garmentIds:['missing','trousers']}]}));await assert.rejects(saveOutfitCollection(options),/no longer in the live wardrobe/);
   assert.deepEqual(JSON.parse(await h.store.readFile(CLOUD_ROOT+'/outfits.json','utf8')),saved);
 });
 
@@ -122,7 +148,7 @@ test('skill snapshots omit deleted cutouts and cloud outfit saves reject hidden 
   const h=await setup(t);
   await h.store.withLease(async()=>{
     const records=JSON.parse(await h.store.readFile(CLOUD_ROOT+'/library.json','utf8'));
-    records[0].hidden=true;
+    records[0].hidden=true;records[0].part='upperbody';
     await h.store.writeFile(CLOUD_ROOT+'/library.json',JSON.stringify(records));
     await h.store.rm(CLOUD_ROOT+'/imported/old.png');
   });
@@ -130,7 +156,7 @@ test('skill snapshots omit deleted cutouts and cloud outfit saves reject hidden 
   assert.equal((await snapshotForSkill({...h.selected,out})).wardrobeCount,0);
   assert.deepEqual(JSON.parse(await fs.readFile(out+'/library.json','utf8')),[]);
   const staged=h.root+'/hidden-outfits.json';
-  await fs.writeFile(staged,JSON.stringify({version:1,outfits:[{id:'hidden-look',name:'Hidden look',occasion:['casual'],garmentIds:['owned'],reason:'Must not publish',status:'accepted',image:'outfit-images/reviewed.png'}]}));
+  await fs.writeFile(staged,JSON.stringify({version:1,outfits:[{id:'hidden-look',name:'Hidden look',occasion:['casual'],garmentIds:['owned'],reason:'Must not publish',status:'accepted',image:'outfit-images/hidden-look.png',modelReferenceId:'default'}]}));
   await assert.rejects(saveOutfitCollection({dataDir:CLOUD_ROOT,store:h.store,stagedManifestPath:staged}),/no longer in the live wardrobe/);
 });
 

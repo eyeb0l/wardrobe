@@ -7,14 +7,18 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "prebuild": "node scripts/check-node.mjs",
     "build": "vite build",
     "preview": "vite preview",
+    "pretest": "node scripts/check-node.mjs",
     "test": "node --test scripts/*.test.mjs",
     "check": "npm run build",
+    "prebuild:vercel": "node scripts/check-node.mjs",
     "build:vercel": "vite build && nitro build && node scripts/package-workflow-native.mjs && node scripts/verify-vercel-spa.mjs",
     "cloud:import": "node scripts/migrate-to-cloud.mjs",
     "decisions:eval": "node scripts/decision-evaluation-runner.mjs",
     "decisions:usage": "node scripts/decision-usage-report.mjs",
+    "pretest:browser": "node scripts/check-node.mjs",
     "test:browser": "playwright test"
   },
   "dependencies": {

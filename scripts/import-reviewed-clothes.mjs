@@ -28,15 +28,24 @@ function stableUuid(hash) {
   return `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`;
 }
 
+const STATUSES = ["generate", "hold", "accepted"];
+const MAX_TAGS = 12;
+
 function normalizeItem(item) {
   const slug = safeSlug(item.slug);
+  // A misspelt status would otherwise drop a reviewed item without a word.
+  if (!STATUSES.includes(item.status)) throw new Error(`${slug}: status must be one of ${STATUSES.join(", ")}`);
   if (item.status !== "accepted") return null;
+  // A modelled photo always names the reference it was made from; never assume "default".
+  if (Boolean(item.modeledFile) !== Boolean(item.modelReferenceId)) throw new Error(`${slug}: give modeledFile and modelReferenceId together, or neither for a cutout-only import`);
+  if (item.modeledSetting != null && !item.modeledFile) throw new Error(`${slug}: modeledSetting needs a modeledFile`);
   if (!PARTS.has(item.part)) throw new Error(`${slug}: invalid part ${item.part}`);
   if (!HEX.test(item.color)) throw new Error(`${slug}: color must be a six-digit hex value`);
   if (item.secondaryColor !== null && item.secondaryColor !== undefined && !HEX.test(item.secondaryColor)) throw new Error(`${slug}: secondaryColor must be null or a six-digit hex value`);
   const tags = Array.isArray(item.tags)
-    ? item.tags.filter((tag) => typeof tag === "string").map((tag) => tag.trim().toLowerCase()).filter(Boolean).slice(0, 12)
+    ? item.tags.filter((tag) => typeof tag === "string").map((tag) => tag.trim().toLowerCase()).filter(Boolean)
     : [];
+  if (tags.length > MAX_TAGS) throw new Error(`${slug}: use at most ${MAX_TAGS} tags`);
   return {
     slug,
     file: item.file || `${slug}.png`,

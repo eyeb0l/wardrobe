@@ -26,11 +26,12 @@ import { contactThumbnail, contactTiles } from "./contact-tiles.mjs";
 import { WEATHER_GUIDANCE, WEATHER_SCHEMA, normalizeWeather, weatherRecord } from "../shared/outfit-weather.mjs";
 import { publicModelReferences } from "./model-reference-url.mjs";
 export { contactThumbnail } from "./contact-tiles.mjs";
+import { OUTFIT_PARTS, pairKey, validateSelection } from "../shared/outfit-selection.mjs";
 
 const API = "/api/outfits";
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const FILE = /^[a-z0-9][a-z0-9._-]*\.png$/i;
-const PARTS = ["upperbody", "lowerbody", "wholebody_up", "shoes", "accessories_up"];
+const PARTS = OUTFIT_PARTS;
 const OUTER = ["none", "full-front-opening", "pullover", "closed-uncertain"];
 // Vite reloads its config module before closing the old server. This registry
 // must therefore survive module reloads, rather than being module-local state.
@@ -42,7 +43,6 @@ const validId = (id) => typeof id === "string" && /^[a-z0-9][a-z0-9-]{0,119}$/.t
 // Planning/generating jobs and jobs holding an unresolved outfit reserve pairs
 // and may own recoverable tasks. Fully accepted/rejected history does neither.
 const isOpen = (job) => ["planning", "generating"].includes(job.status) || job.outfits.some((outfit) => !["accepted", "rejected"].includes(outfit.status));
-const pairKey = (ids, inventory) => ids.filter((id) => ["upperbody", "lowerbody"].includes(inventory.get(id)?.part)).sort().join("|");
 
 async function readJson(file, fallback) {
   try { return JSON.parse(await readFile(file, "utf8")); }
@@ -672,17 +672,6 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
       return weather ? { ...planned, weather } : planned;
     });
     return { plan, prompt, inputHashes };
-  }
-
-  function validateSelection(ids, items) {
-    if (!Array.isArray(ids) || ids.length < 2 || ids.length > 5 || ids.some((id) => typeof id !== "string") || new Set(ids).size !== ids.length) throw fail("Outfits must use distinct local garment IDs.");
-    const selected = ids.map((id) => items.get(id));
-    if (selected.some((item) => !item)) throw fail("A selected wardrobe garment is missing or its local image is unavailable. Restore it before retrying.", 409);
-    for (const part of PARTS) {
-      const count = selected.filter((item) => item.part === part).length;
-      if (count > 1 || (["upperbody", "lowerbody"].includes(part) && count !== 1)) throw fail("Each outfit requires exactly one top and bottom, and at most one item of each optional category.");
-    }
-    return selected.sort((a, b) => PARTS.indexOf(a.part) - PARTS.indexOf(b.part));
   }
 
   function outfitTelemetryContext(job, outfit, items) {
