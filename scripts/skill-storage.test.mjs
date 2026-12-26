@@ -104,19 +104,40 @@ async function addBottom(h){
   });
 }
 
-test('import manifests reject misspelt statuses, partial modelled photos and too many tags before any write',async t=>{
+test('import manifests reject misspelt statuses, partial or non-string modelled photo fields and too many tags before any write',async t=>{
   const h=await setup(t);
   const manifest=JSON.parse(await fs.readFile(h.options.manifest,'utf8'));const item=manifest.items[0];
+  const beforeObjects=h.objects.size;
   for(const [change,message] of [
     [{status:'acepted'},/status must be one of generate, hold, accepted/],
     [{modelReferenceId:undefined},/modeledFile and modelReferenceId together/],
     [{modeledFile:undefined,modelReferenceId:undefined,modeledSetting:'a park'},/modeledSetting needs a modeledFile/],
+    [{modeledFile:true,modelReferenceId:'default'},/modeledFile must be a non-empty string/],
+    [{modeledFile:['piece.png'],modelReferenceId:'default'},/modeledFile must be a non-empty string/],
+    [{modeledFile:{name:'piece.png'},modelReferenceId:'default'},/modeledFile must be a non-empty string/],
+    [{modeledFile:'piece.png',modelReferenceId:['model-reference-2']},/modelReferenceId must be a non-empty string/],
+    [{modeledFile:'piece.png',modelReferenceId:true},/modelReferenceId must be a non-empty string/],
+    [{modeledFile:'',modelReferenceId:''},/modeledFile must be a non-empty string/],
+    [{modeledFile:false,modelReferenceId:false},/modeledFile must be a non-empty string/],
+    [{file:true},/file must be a non-empty string/],
+    [{modeledFile:'piece.png',modelReferenceId:'model-reference-9007199254740993'},/invalid modelReferenceId/],
     [{tags:Array.from({length:13},(_,i)=>'tag-'+i)},/at most 12 tags/],
   ]){
     await fs.writeFile(h.options.manifest,JSON.stringify({...manifest,items:[{...item,...change}]}));
+    await assert.rejects(importReviewedClothes({...h.options,dryRun:true}),message);
     await assert.rejects(importReviewedClothes(h.options),message);
   }
+  assert.equal(h.objects.size,beforeObjects,'malformed manifests must not publish assets');
   assert.equal(JSON.parse(await h.store.readFile(CLOUD_ROOT+'/library.json','utf8')).length,1);
+  // Genuinely omitted modelled fields remain valid for cutout-only imports.
+  const cutoutOnly={...item};
+  delete cutoutOnly.modeledFile;delete cutoutOnly.modelReferenceId;delete cutoutOnly.modeledSetting;
+  await fs.writeFile(h.options.manifest,JSON.stringify({...manifest,items:[cutoutOnly]}));
+  const dryCutout=await importReviewedClothes({...h.options,modeled:undefined,dryRun:true});
+  assert.equal(dryCutout.items[0].modeledAssetName,undefined);
+  await importReviewedClothes({...h.options,modeled:undefined});
+  const saved=JSON.parse(await h.store.readFile(CLOUD_ROOT+'/library.json','utf8'));
+  assert.equal(saved.length,2);assert.equal(saved[1].modeledImage,null);
 });
 
 test('cloud outfit save is additive, dry-run has no writes, conflicts and stale garments fail',async t=>{
@@ -135,13 +156,135 @@ test('cloud outfit save is additive, dry-run has no writes, conflicts and stale 
   assert.deepEqual(JSON.parse(await h.store.readFile(CLOUD_ROOT+'/outfits.json','utf8')),saved);
 });
 
-test('local skill import honors the selected directory and never writes repository data',async t=>{
+test('local skill import honors the selected directory and never writes repository data or reads ambient references',async t=>{
   const h=await setup(t);const dataDir=h.root+'/local-data';
+  const ambientRef=path.join(h.root,'ambient-reference.png');
+  await fs.writeFile(ambientRef,h.cutout);
+  const previousRef=process.env.WARDROBE_MODEL_REFERENCE;
+  process.env.WARDROBE_MODEL_REFERENCE=ambientRef;
+  t.after(()=>{ if(previousRef===undefined) delete process.env.WARDROBE_MODEL_REFERENCE; else process.env.WARDROBE_MODEL_REFERENCE=previousRef; });
   const selected=await skillStorage({target:'local',repo:h.root,dataDir});
+  assert.equal(selected.reference,ambientRef,'production WARDROBE_MODEL_REFERENCE override remains intact');
   await importReviewedClothes({...h.options,selected});
   const records=JSON.parse(await fs.readFile(dataDir+'/library.json','utf8'));assert.equal(records.length,1);
-  const snapshot=await snapshotForSkill({...selected,out:h.root+'/local-snapshot'});assert.equal(snapshot.wardrobeCount,1);
-  await assert.rejects(snapshotForSkill({...selected,out:dataDir+'/snapshot'}),/outside the live data/);
+  const guardedStore={
+    ...selected.store,
+    stat:async(file,...args)=>{ assert.notEqual(path.resolve(file),ambientRef,'snapshot must not stat ambient reference'); return selected.store.stat(file,...args); },
+    readFile:async(file,...args)=>{ assert.notEqual(path.resolve(file),ambientRef,'snapshot must not read ambient reference'); return selected.store.readFile(file,...args); },
+  };
+  const isolatedReference=path.join(dataDir,'model-reference.png');
+  const snapshot=await snapshotForSkill({...selected,store:guardedStore,reference:isolatedReference,out:h.root+'/local-snapshot'});
+  assert.equal(snapshot.wardrobeCount,1);
+  assert.deepEqual(snapshot.references,[]);
+  await assert.rejects(fs.stat(path.join(h.root,'local-snapshot','model-reference.png')),{code:'ENOENT'});
+  await assert.rejects(snapshotForSkill({...selected,store:guardedStore,reference:isolatedReference,out:dataDir+'/snapshot'}),/outside the live data/);
+});
+
+test('skill snapshots match app reference enumeration for directories, symlinks, numbered defaults, unsafe integers and numeric order',async t=>{
+  const { wardrobeImportApi } = await import('./import-job-api.mjs');
+  const { Readable } = await import('node:stream');
+  const h=await setup(t);
+  const dataDir=path.join(h.root,'ref-data');
+  await fs.mkdir(dataDir,{recursive:true});
+  await fs.writeFile(path.join(dataDir,'library.json'),'[]');
+  const ref2Bytes=await sharp({create:{width:40,height:40,channels:4,background:'blue'}}).png().toBuffer();
+  const externalDefault=path.join(h.root,'external-default.png');
+  await fs.writeFile(externalDefault,h.opaque);
+  await fs.writeFile(path.join(dataDir,'model-reference-10.png'),h.opaque);
+  await fs.writeFile(path.join(dataDir,'model-reference-3.png'),h.opaque);
+  await fs.writeFile(path.join(dataDir,'model-reference-2.png'),ref2Bytes);
+  await fs.writeFile(path.join(dataDir,'model-reference-1.png'),h.opaque);
+  await fs.writeFile(path.join(dataDir,'model-reference-9007199254740993.png'),h.opaque);
+  await fs.mkdir(path.join(dataDir,'model-reference-4.png'));
+  await fs.symlink(externalDefault,path.join(dataDir,'model-reference-5.png'));
+  const appReferenceIds=async(modelReferenceEnv)=>{
+    const plugin=wardrobeImportApi({env:{WARDROBE_DATA_DIR:dataDir,WARDROBE_MODEL_REFERENCE:modelReferenceEnv}});
+    await plugin.configResolved({root:h.root});
+    let handler;plugin.configureServer({middlewares:{use(fn){handler=fn;}}});
+    const req=Object.assign(Readable.from([]),{method:'GET',url:'/api/import/config',headers:{host:'localhost:5173'}});
+    let body;const res={statusCode:200,setHeader(){},end(value){body=JSON.parse(value);}};
+    await handler(req,res,()=>{res.statusCode=404;});
+    await plugin.closeBundle?.();
+    return body.modelReferences.map(ref=>ref.id);
+  };
+  // External default + numbered PNGs (excluding directory, symlink, 1, unsafe int).
+  const expectedExternal=await appReferenceIds(externalDefault);
+  assert.deepEqual(expectedExternal,['default','model-reference-2','model-reference-3','model-reference-10']);
+  const snapExternal=await snapshotForSkill({target:'local',dataDir,store:fs,reference:externalDefault,out:path.join(h.root,'snap-external')});
+  assert.deepEqual(snapExternal.references.map(r=>r.id),expectedExternal);
+  assert.deepEqual(await fs.readFile(path.join(h.root,'snap-external','model-reference.png')),h.opaque);
+  await assert.rejects(fs.stat(path.join(h.root,'snap-external','model-reference-4.png')),{code:'ENOENT'});
+  await assert.rejects(fs.stat(path.join(h.root,'snap-external','model-reference-5.png')),{code:'ENOENT'});
+  // Default configured as model-reference-2.png must appear only once as 'default' staged as model-reference.png.
+  const numberedDefault=path.join(dataDir,'model-reference-2.png');
+  const expectedNumbered=await appReferenceIds(numberedDefault);
+  assert.deepEqual(expectedNumbered,['default','model-reference-3','model-reference-10']);
+  const snapNumbered=await snapshotForSkill({target:'local',dataDir,store:fs,reference:numberedDefault,out:path.join(h.root,'snap-numbered')});
+  assert.deepEqual(snapNumbered.references.map(r=>r.id),expectedNumbered);
+  assert.deepEqual(await fs.readFile(path.join(h.root,'snap-numbered','model-reference.png')),ref2Bytes);
+  await assert.rejects(fs.stat(path.join(h.root,'snap-numbered','model-reference-2.png')),{code:'ENOENT'});
+  // Directory configured as default must not crash with EISDIR.
+  const dirDefault=path.join(dataDir,'model-reference-4.png');
+  const expectedDir=await appReferenceIds(dirDefault);
+  assert.deepEqual(expectedDir,['model-reference-2','model-reference-3','model-reference-10']);
+  const snapDir=await snapshotForSkill({target:'local',dataDir,store:fs,reference:dirDefault,out:path.join(h.root,'snap-dir-default')});
+  assert.deepEqual(snapDir.references.map(r=>r.id),expectedDir);
+  // Cloud store with numbered references, directory entry, and reuse identity checks.
+  await h.store.withLease(async()=>{
+    await h.store.writeFile(CLOUD_ROOT+'/model-reference-10.png',h.opaque);
+    await h.store.writeFile(CLOUD_ROOT+'/model-reference-2.png',ref2Bytes);
+    await h.store.writeFile(CLOUD_ROOT+'/model-reference-9007199254740993.png',h.opaque);
+    await h.store.mkdir(CLOUD_ROOT+'/model-reference-4.png');
+  });
+  const cloudSnap1=await snapshotForSkill({...h.selected,out:path.join(h.root,'cloud-refs-1')});
+  assert.deepEqual(cloudSnap1.references.map(r=>r.id),['default','model-reference-2','model-reference-10']);
+  h.reads.length=0;
+  const cloudSnap2=await snapshotForSkill({...h.selected,store:h.other(),out:path.join(h.root,'cloud-refs-2'),reuse:path.join(h.root,'cloud-refs-1')});
+  assert.deepEqual(cloudSnap2.references.map(r=>r.id),['default','model-reference-2','model-reference-10']);
+  assert.equal(cloudSnap2.reusedImages,4);
+  assert.equal(h.reads.length,0);
+});
+
+test('skill snapshots allow a brand-new empty local wardrobe, reject orphaned imports and abort on concurrent first save',async t=>{
+  const h=await setup(t);
+  // Fresh local wardrobe: model-reference.png + empty jobs/ and imported/, no library.json yet.
+  const freshDir=path.join(h.root,'fresh-local');
+  await fs.mkdir(path.join(freshDir,'imported'),{recursive:true});
+  await fs.mkdir(path.join(freshDir,'jobs'),{recursive:true});
+  const defaultRef=path.join(freshDir,'model-reference.png');
+  await fs.writeFile(defaultRef,h.opaque);
+  const freshSnap=await snapshotForSkill({target:'local',dataDir:freshDir,store:fs,reference:defaultRef,out:path.join(h.root,'fresh-snap')});
+  assert.equal(freshSnap.wardrobeCount,0);
+  assert.deepEqual(freshSnap.references,[{id:'default',file:'model-reference.png'}]);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(h.root,'fresh-snap','library.json'),'utf8')),[]);
+  assert.deepEqual(await fs.readFile(path.join(h.root,'fresh-snap','model-reference.png')),h.opaque);
+  // Concurrent first save mid-snapshot aborts without creating snapshot.json.
+  const racingStore={
+    ...fs,
+    readFile:async(file,...args)=>{
+      const result=await fs.readFile(file,...args);
+      if(path.resolve(file)===defaultRef){
+        await fs.writeFile(path.join(freshDir,'library.json'),JSON.stringify([{id:'first',image:'/api/import/library/first.png'}]));
+      }
+      return result;
+    },
+  };
+  await assert.rejects(snapshotForSkill({target:'local',dataDir:freshDir,store:racingStore,reference:defaultRef,out:path.join(h.root,'race-snap')}),/changed during snapshot/);
+  await assert.rejects(fs.stat(path.join(h.root,'race-snap','snapshot.json')),{code:'ENOENT'});
+  // Existing local store with orphaned imports and missing library.json must fail before creating output.
+  const orphanedDir=path.join(h.root,'orphaned-local');
+  await fs.mkdir(path.join(orphanedDir,'imported'),{recursive:true});
+  await fs.writeFile(path.join(orphanedDir,'imported','leftover.png'),h.cutout);
+  await assert.rejects(snapshotForSkill({target:'local',dataDir:orphanedDir,store:fs,reference:path.join(orphanedDir,'model-reference.png'),out:path.join(h.root,'orphaned-snap')}),/library manifest is missing/);
+  await assert.rejects(fs.stat(path.join(h.root,'orphaned-snap')),{code:'ENOENT'});
+  // Corrupted local library.json still fails.
+  const corruptDir=path.join(h.root,'corrupt-local');
+  await fs.mkdir(corruptDir,{recursive:true});
+  await fs.writeFile(path.join(corruptDir,'library.json'),'{not valid json');
+  await assert.rejects(snapshotForSkill({target:'local',dataDir:corruptDir,store:fs,reference:path.join(corruptDir,'model-reference.png'),out:path.join(h.root,'corrupt-snap')}));
+  // Missing cloud library.json still fails with ENOENT.
+  await h.store.withLease(()=>h.store.rm(CLOUD_ROOT+'/library.json'));
+  await assert.rejects(snapshotForSkill({...h.selected,out:path.join(h.root,'missing-cloud')}),{code:'ENOENT'});
 });
 
 test('skill snapshots omit deleted cutouts and cloud outfit saves reject hidden garments',async t=>{

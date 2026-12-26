@@ -197,12 +197,16 @@ export function extractWebsiteProduct(html, pageUrl) {
   const pageIdentities = [pageUrl, canonicalUrl, meta.get("og:url")]
     .map(value => comparablePageUrl(value, metadataBase))
     .filter(value => value && new URL(value).origin === pageOrigin);
-  let matching = pageIdentities.map(identity => products.filter(product => productPage(product, metadataBase) === identity))
-    .find(matches => matches.length) || [];
-  // Without a direct page match, local entities can identify the product only
-  // when they resolve to one identity. Keep their fragments for this check.
-  if (!matching.length) matching = pageIdentities.map(identity => products.filter(product =>
-    !product.url && comparablePageUrl(product["@id"], metadataBase) === identity)).find(matches => matches.length) || [];
+  // Process identities in priority order: for each identity, prefer direct page
+  // URL matches, then uniquely identifying local @id fragments, before advancing
+  // to canonical or og:url.
+  let matching = [];
+  for (const identity of pageIdentities) {
+    const direct = products.filter(product => productPage(product, metadataBase) === identity);
+    if (direct.length) { matching = direct; break; }
+    const local = products.filter(product => !product.url && comparablePageUrl(product["@id"], metadataBase) === identity);
+    if (local.length) { matching = local; break; }
+  }
   const identities = new Set((matching.length ? matching : products).map(product => productIdentity(product, metadataBase)));
   if (identities.size > 1) throw fail(`This page lists several products. Open an individual product page. ${fallback}`);
   // An explicit URL must identify this page, even when there is only one
@@ -228,13 +232,25 @@ export function extractWebsiteProduct(html, pageUrl) {
   const { product = {}, images: structuredImages = [] } = ranked[0] || {};
   // Reuse duplicate photos, but never pair a known different variant's image
   // with the selected record's metadata. Missing fields can be complementary.
-  const duplicateImages = imageCandidates(ranked.slice(1).filter(({ product: other }) =>
-    ["sku", "productID", "mpn", "color", "size"].every(field =>
-      !plain(product[field]) || !plain(other[field]) || plain(product[field]) === plain(other[field])))
+  const compatible = other => ["sku", "productID", "mpn", "color", "size"].every(field =>
+    !plain(product[field]) || !plain(other[field]) || plain(product[field]) === plain(other[field]));
+  const matchingDuplicates = ranked.slice(1).filter(({ product: other }) => compatible(other));
+  const conflictingDuplicates = ranked.slice(1).filter(({ product: other }) => !compatible(other));
+  const allValidUrls = values => values.filter(Boolean).flatMap(value => {
+    try { return [websiteUrl(value, metadataBase).href]; } catch { return []; }
+  });
+  const duplicateImages = imageCandidates(matchingDuplicates
     .flatMap(({ images }) => images).filter(image => !structuredImages.includes(image)));
+  const nonConflictingImages = new Set(allValidUrls([product, ...matchingDuplicates.map(entry => entry.product)]
+    .flatMap(item => [item.image].flat().map(imageUrl))));
+  const conflictingImages = new Set(allValidUrls(conflictingDuplicates
+    .flatMap(({ product: other }) => [other.image].flat().map(imageUrl)))
+    .filter(image => !nonConflictingImages.has(image)));
   // Bound each source separately so a full structured-image list cannot crowd
   // out social fallbacks when those preferred images fail to load or decode.
-  const socialImages = [...socialImageMeta.values()].flatMap(imageCandidates);
+  // Exclude URLs known only from conflicting variants.
+  const socialImages = [...socialImageMeta.values()].flatMap(imageCandidates)
+    .filter(image => !conflictingImages.has(image));
   const imageUrls = [...new Set([...structuredImages, ...duplicateImages, ...socialImages])];
   if (!imageUrls.length) throw fail(`No product photo was found on this page. ${fallback}`);
   const name = plain(product.name || meta.get("og:title") || meta.get("twitter:title") || title, 120);

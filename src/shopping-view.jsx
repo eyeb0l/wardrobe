@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ArrowRight, CaretDown, CoatHanger, LinkSimple, TShirt, UploadSimple, X } from "@phosphor-icons/react";
 import { OptimizedImage } from "./OptimizedImage.jsx";
+import { imageVersion } from "./image-versions.mjs";
 import { prepareShoppingImage } from "./shopping-image.mjs";
 import { uiErrorMessage } from "./ui-error.mjs";
 import "./shopping-view.css";
@@ -19,8 +20,17 @@ async function request(path, options = {}) {
     ...options,
     headers: options.body ? { "Content-Type": "application/json", ...options.headers } : options.headers,
   });
-  const value = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(typeof value.error === "string" ? value.error : value.error?.message || "The check couldn't be completed. Please try again.");
+  let value = null;
+  let unreadable = false;
+  try { value = await response.json(); }
+  catch { unreadable = true; }
+  if (!response.ok) {
+    const errorValue = value && typeof value === "object" ? value.error : undefined;
+    throw new Error(typeof errorValue === "string" ? errorValue : errorValue?.message || "The check couldn't be completed. Please try again.");
+  }
+  if (unreadable || !value || typeof value !== "object") {
+    throw new Error("The response couldn't be read. Please try again.");
+  }
   return value;
 }
 
@@ -233,15 +243,28 @@ export function ShoppingView({ items = EMPTY_ITEMS, loading = false, wardrobeErr
     secondaryColor: typeof secondaryColor === "string" ? secondaryColor.slice(0, 20) : null,
     tags: Array.isArray(tags) ? tags.filter((tag) => typeof tag === "string").slice(0, 12).map((tag) => tag.slice(0, 40)) : [],
   })), [items]);
-  const wardrobeFingerprint = useMemo(() => JSON.stringify(wardrobeItems), [wardrobeItems]);
+  const wardrobeFingerprint = useMemo(() => JSON.stringify(items.map((item, index) => ({
+    ...wardrobeItems[index],
+    image: typeof item.image === "string" ? item.image : "",
+    imageVersion: (typeof item.imageVersions?.image === "string" && item.imageVersions.image)
+      || (typeof item.image === "string" ? imageVersion(item.image) : "")
+      || "",
+  }))), [items, wardrobeItems]);
   const latestWardrobe = useRef(wardrobeFingerprint);
   latestWardrobe.current = wardrobeFingerprint;
   const setupProblem = configLoading ? "" : configError ? uiErrorMessage(configError) : setupMessage(config);
   const wardrobeProblem = wardrobeError ? "Your wardrobe couldn't be loaded. Reload the page to try again." : !loading && !items.length ? "Add a few pieces in the Wardrobe tab first so this check can compare with what you own." : "";
-  // A preview belongs to one exact photo and reference, and is never saved.
-  // Replacing a reference keeps its ID, so identify it by its versioned image as well.
+  // A preview belongs to one exact candidate (image and product identity) and
+  // reference, and is never saved. Replacing a reference keeps its ID, so
+  // identify it by its versioned image as well.
   const referenceVersion = selectedReference ? `${selectedReference.id}:${selectedReference.imageUrl}` : "";
-  const activeTryOn = tryOn && prepared && tryOn.image === prepared.dataUrl && tryOn.referenceVersion === referenceVersion ? tryOn : null;
+  const latestReference = useRef(referenceVersion);
+  latestReference.current = referenceVersion;
+  const tryOnKey = prepared
+    ? JSON.stringify([prepared.dataUrl, prepared.websiteSource?.name || "", prepared.websiteSource?.url || ""])
+    : "";
+  const activeTryOn = tryOn && prepared && tryOn.candidateKey === tryOnKey && tryOn.referenceVersion === referenceVersion ? tryOn : null;
+  const activeResult = result && result.referenceVersion === referenceVersion ? result : null;
   const canTryOn = !findingGaps && !!prepared && !preparing && !importing && !analyzing && !tryingOn && !configLoading && !!config?.hasApiKey && !!selectedReference;
   const canAnalyze = !findingGaps && !tryingOn && !!prepared && !preparing && !importing && !analyzing && !configLoading && !setupProblem && !loading && !wardrobeProblem && !!selectedReference;
 
@@ -418,14 +441,20 @@ export function ShoppingView({ items = EMPTY_ITEMS, loading = false, wardrobeErr
   }, [wardrobeFingerprint]);
 
   useEffect(() => {
-    // A new photo or reference makes an in-flight preview or prior assessment stale.
+    // A new candidate or reference makes an in-flight preview stale.
     tryOnController.current?.abort();
     tryOnController.current = null;
     setTryingOn(false);
     setTryOnError("");
-  }, [prepared?.dataUrl, referenceVersion]);
+  }, [tryOnKey, referenceVersion]);
   useEffect(() => {
-    setResult(current => current && current.referenceVersion && current.referenceVersion !== referenceVersion ? null : current);
+    setResult((current) => {
+      if (current && current.referenceVersion !== referenceVersion) {
+        comparedWardrobe.current = null;
+        return null;
+      }
+      return current;
+    });
   }, [referenceVersion]);
   useEffect(() => () => tryOnController.current?.abort(), []);
 
@@ -434,6 +463,7 @@ export function ShoppingView({ items = EMPTY_ITEMS, loading = false, wardrobeErr
     const controller = new AbortController();
     tryOnController.current = controller;
     const image = prepared.dataUrl;
+    const submittedCandidateKey = tryOnKey;
     const submittedReference = referenceVersion;
     setTryingOn(true);
     setTryOnError("");
@@ -449,7 +479,7 @@ export function ShoppingView({ items = EMPTY_ITEMS, loading = false, wardrobeErr
         }),
       });
       if (typeof value.imageDataUrl !== "string" || !value.imageDataUrl.startsWith("data:image/jpeg;base64,")) throw new Error("The preview was incomplete. Please try again.");
-      if (mounted.current && !controller.signal.aborted) setTryOn({ dataUrl: value.imageDataUrl, image, referenceVersion: submittedReference });
+      if (mounted.current && !controller.signal.aborted) setTryOn({ dataUrl: value.imageDataUrl, candidateKey: submittedCandidateKey, referenceVersion: submittedReference });
     } catch (error) {
       if (mounted.current && !controller.signal.aborted) setTryOnError(error.message || "The preview couldn't be created. Please try again.");
     } finally {
@@ -485,6 +515,10 @@ export function ShoppingView({ items = EMPTY_ITEMS, loading = false, wardrobeErr
       });
       if (!value.assessment || !Object.hasOwn(VERDICTS, value.assessment.verdict) || typeof value.assessment.summary !== "string") throw new Error("The response was incomplete. Please try the check again.");
       if (!mounted.current || controller.signal.aborted || version !== analysisVersion.current) return;
+      if (latestReference.current !== submittedReference) {
+        comparedWardrobe.current = null;
+        return;
+      }
       if (latestWardrobe.current !== submittedWardrobe) {
         setAnalysisError("Your wardrobe has changed. Check this piece again for an updated comparison.");
         return;
@@ -606,7 +640,7 @@ export function ShoppingView({ items = EMPTY_ITEMS, loading = false, wardrobeErr
             <p className="shopping-disclosure">This check sends your image{prepared?.websiteSource ? ", imported product details" : ""}, selected model reference and wardrobe photos to the AI service.</p>
             {config?.visualOverlapEnabled ? <p className="shopping-small">Also compares individual photos of up to three similar owned pieces.</p> : null}
             {analysisError ? <p className="shopping-error" role="alert">{uiErrorMessage(analysisError)}</p> : null}
-            <button className="shopping-primary" type="submit" disabled={!canAnalyze}>{analyzing ? "Checking your wardrobe…" : analysisError ? "Try again" : result ? "Check again" : "Check this piece"}<ArrowRight size={17} aria-hidden="true" /></button>
+            <button className="shopping-primary" type="submit" disabled={!canAnalyze}>{analyzing ? "Checking your wardrobe…" : analysisError ? "Try again" : activeResult ? "Check again" : "Check this piece"}<ArrowRight size={17} aria-hidden="true" /></button>
             {analyzing ? <div className="shopping-analysis-progress" role="status"><div className="shopping-progress-line" aria-hidden="true" /><p>Looking at the piece, your reference and possible combinations. This can take a minute.</p></div> : null}
             {prepared ? <div className="shopping-try-on">
               <button type="button" className="shopping-secondary" disabled={!canTryOn} onClick={() => void runTryOn()}><TShirt size={17} aria-hidden="true" />{tryingOn ? "Creating your preview…" : activeTryOn ? "Try on again" : "Try it on"}</button>
@@ -624,6 +658,6 @@ export function ShoppingView({ items = EMPTY_ITEMS, loading = false, wardrobeErr
       </div>
     </form>
 
-    {result ? <Assessment result={result} itemsById={itemsById} headingRef={resultHeading} titleId={`${id}-assessment-title`} /> : null}
+    {activeResult ? <Assessment result={activeResult} itemsById={itemsById} headingRef={resultHeading} titleId={`${id}-assessment-title`} /> : null}
   </main>;
 }

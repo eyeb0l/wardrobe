@@ -4,7 +4,8 @@ import * as fs from 'node:fs/promises';
 import { outsideGitTmp } from './test-helpers/outside-git-tmp.mjs';
 import path from 'node:path';
 import { initBackup, openBackup, withBackupLock, exportBackup, verifyBackup, readSnapshot, listSnapshots, restoreLocal, restoreCloud, backupStatus, pruneBackups } from './backup-core.mjs';
-import { parseBackupArgs } from './wardrobe-backup.mjs';
+import { parseBackupArgs, formatBackupError, runBackupCli, LocalBackupError } from './wardrobe-backup.mjs';
+import { spawnSync } from 'node:child_process';
 
 async function fixture(t) {
   const dir = await outsideGitTmp('wardrobe-backup-test-');
@@ -116,4 +117,53 @@ test('CLI rejects dangerous accidental flag combinations',()=>{
 test('cloud paths that collide on macOS never publish a completed snapshot',async t=>{
   const f=await fixture(t);f.data.set('COLLISION',Buffer.from('a'));f.data.set('collision/x',Buffer.from('b'));
   await assert.rejects(exportBackup(f.repo,f.store),/conflicts/);assert.deepEqual(await listSnapshots(f.repo),[]);
+});
+
+test('backup CLI exposes known local setup errors while redacting unclassified upstream diagnostics',async t=>{
+  const f=await fixture(t);
+  // Missing cloud credentials via the real CLI entrypoint must name both variables and exit 1.
+  const missingEnv=spawnSync(process.execPath,[path.resolve('scripts/wardrobe-backup.mjs'),'export','--repo',f.opts.repo,'--key-file',f.opts.keyFile],{
+    env:{PATH:process.env.PATH},
+    encoding:'utf8',
+  });
+  assert.equal(missingEnv.status,1);
+  assert.match(missingEnv.stderr,/DATABASE_URL/);
+  assert.match(missingEnv.stderr,/BLOB_READ_WRITE_TOKEN/);
+  assert.doesNotMatch(missingEnv.stderr,/Credentials and provider details were omitted/);
+  // Unclassified upstream error WITHOUT any denylist keywords (no token/password/url) must be redacted.
+  const upstreamErrors=[];
+  const upstreamCode=await runBackupCli(['export','--repo',f.opts.repo,'--key-file',f.opts.keyFile],{
+    createStore:()=>({
+      async withLease(fn){ return fn(); },
+      async backupInventory(){ throw new Error('Neon request req_9f8a7b failed on ep-cool-123.us-east-1.aws.neon.tech'); },
+    }),
+    stdout:()=>{},
+    stderr:line=>upstreamErrors.push(line),
+  });
+  assert.equal(upstreamCode,1);
+  assert.deepEqual(upstreamErrors,['Backup failed while accessing protected data. Credentials and provider details were omitted.']);
+  assert.equal(formatBackupError(new Error('Neon request req_9f8a7b failed')),'Backup failed while accessing protected data. Credentials and provider details were omitted.');
+  assert.equal(formatBackupError(new LocalBackupError('Cloud access requires DATABASE_URL and BLOB_READ_WRITE_TOKEN.')),'Cloud access requires DATABASE_URL and BLOB_READ_WRITE_TOKEN.');
+  // Known local errors (e.g., busy cloud lease or empty library) remain actionable.
+  const busyErrors=[];
+  const busyCode=await runBackupCli(['export','--repo',f.opts.repo,'--key-file',f.opts.keyFile],{
+    createStore:()=>({
+      async withLease(){ throw Object.assign(new Error('Another wardrobe operation is still running'),{code:'EBUSY'}); },
+    }),
+    stdout:()=>{},
+    stderr:line=>busyErrors.push(line),
+  });
+  assert.equal(busyCode,1);
+  assert.deepEqual(busyErrors,['Another wardrobe operation is still running.']);
+  const localErrors=[];
+  const localCode=await runBackupCli(['export','--repo',f.opts.repo,'--key-file',f.opts.keyFile],{
+    createStore:()=>({
+      async withLease(fn){ return fn(); },
+      async backupInventory(){ return [{path:'/wardrobe-data',kind:'dir',text_content:null,blob_url:null,size:0,updated_at:'2026-09-18'}]; },
+    }),
+    stdout:()=>{},
+    stderr:line=>localErrors.push(line),
+  });
+  assert.equal(localCode,1);
+  assert.match(localErrors[0],/Cloud has no library\.json/);
 });

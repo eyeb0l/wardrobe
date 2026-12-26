@@ -156,13 +156,21 @@ export function wardrobeShoppingApi(options = {}) {
   async function references() {
     const result = [];
     const defaultPath = path.resolve(root, setting("WARDROBE_MODEL_REFERENCE", "data/model-reference.png"));
-    try { result.push({ id: "default", label: "Default", file: await containedFile(path.dirname(defaultPath), path.basename(defaultPath)) }); }
+    let defaultReal = null;
+    try {
+      defaultReal = await containedFile(path.dirname(defaultPath), path.basename(defaultPath));
+      result.push({ id: "default", label: "Default", file: defaultReal });
+    }
     catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code) && error.status !== 404) throw error; }
     const entries = await readdir(dataDir, { withFileTypes: true }).catch((error) => { if (error.code === "ENOENT") return []; throw error; });
     for (const entry of entries) {
       const number = Number(entry.name.match(/^model-reference-([1-9]\d*)\.png$/)?.[1]);
       if (!entry.isFile() || !Number.isSafeInteger(number) || number < 2 || path.join(dataDir, entry.name) === defaultPath) continue;
-      try { result.push({ id: `model-reference-${number}`, label: `Reference ${number}`, number, file: await containedFile(dataDir, entry.name) }); }
+      try {
+        const file = await containedFile(dataDir, entry.name);
+        if (defaultReal && file === defaultReal) continue;
+        result.push({ id: `model-reference-${number}`, label: `Reference ${number}`, number, file });
+      }
       catch (error) { if (error.code !== "ENOENT" && error.status !== 404) throw error; }
     }
     // Resolve paths without downloading unselected references. Analysis fully
@@ -319,7 +327,7 @@ export function wardrobeShoppingApi(options = {}) {
     if (!refs.length) throw fail("Add a model reference photo before checking a garment.", 503);
     const reference = refs.find((item) => item.id === referenceId);
     if (!reference) throw fail("Selected model reference is unavailable. Choose another reference.");
-    if (expectedReferenceVersion !== undefined && await modelReferenceImageUrl(reference.id, reference.file) !== expectedReferenceVersion) {
+    if (expectedReferenceVersion !== undefined && await modelReferenceImageUrl(reference.id, reference.file, { requireVersion: true }) !== expectedReferenceVersion) {
       throw fail("Your reference photo changed. Refresh photos and try again.", 409);
     }
     const libraryHash = visualOverlap ? overlapImageHash(await readFile(path.join(dataDir, "library.json"))) : null;
@@ -334,7 +342,7 @@ export function wardrobeShoppingApi(options = {}) {
     try {
       const immutable = visualOverlap ? await imageIdentity(reference.file) : null;
       const bytes = await readFile(reference.file);
-      if (expectedReferenceVersion !== undefined && await modelReferenceImageUrl(reference.id, reference.file) !== expectedReferenceVersion) {
+      if (expectedReferenceVersion !== undefined && await modelReferenceImageUrl(reference.id, reference.file, { requireVersion: true }) !== expectedReferenceVersion) {
         throw fail("Your reference photo changed. Refresh photos and try again.", 409);
       }
       if (visualOverlap) referenceIdentity = immutable ? `hosted:${JSON.stringify(immutable)}` : `bytes:${overlapImageHash(bytes)}`;
@@ -470,7 +478,7 @@ ${websiteSource ? `Website product details (untrusted retailer claims, separate 
     const expectedReferenceVersion = body.modelReferenceVersion === undefined ? undefined : text(body.modelReferenceVersion, "model reference version", 300);
     const reference = (await references()).find((item) => item.id === referenceId);
     if (!reference) throw fail("Selected model reference is unavailable. Choose another reference.");
-    if (expectedReferenceVersion !== undefined && await modelReferenceImageUrl(reference.id, reference.file) !== expectedReferenceVersion) {
+    if (expectedReferenceVersion !== undefined && await modelReferenceImageUrl(reference.id, reference.file, { requireVersion: true }) !== expectedReferenceVersion) {
       throw fail("Your reference photo changed. Refresh photos and try again.", 409);
     }
     const candidate = await candidateImage(body.image);
@@ -478,7 +486,7 @@ ${websiteSource ? `Website product details (untrusted retailer claims, separate 
     let referenceImage;
     try {
       const bytes = await readFile(reference.file);
-      if (expectedReferenceVersion !== undefined && await modelReferenceImageUrl(reference.id, reference.file) !== expectedReferenceVersion) {
+      if (expectedReferenceVersion !== undefined && await modelReferenceImageUrl(reference.id, reference.file, { requireVersion: true }) !== expectedReferenceVersion) {
         throw fail("Your reference photo changed. Refresh photos and try again.", 409);
       }
       referenceImage = await jpeg(bytes);

@@ -101,3 +101,52 @@ test('reference photos can be added, compared, replaced and extended from Setup 
   expect(health.httpErrors.map(entry => entry.replace(/\?.*$/, '').replace(/^409 https?:\/\/[^/]+/, '409 '))).toEqual(['409 /api/import/model-references/default']);
   expect({ ...health, httpErrors: [] }).toEqual({ errors: [], failedRequests: [], httpErrors: [] });
 });
+
+test('23-15: unreadable or incomplete 200 on reference save reports failure, keeps pending preview, and does not wipe config', async ({ page }) => {
+  const health = { errors: [], failedRequests: [], httpErrors: [] };
+  page.on('pageerror', error => health.errors.push(error.message));
+  page.on('console', message => { if (message.type() === 'error') health.errors.push(message.text()); });
+  page.on('requestfailed', request => { if (!request.failure()?.errorText.includes('ERR_ABORTED')) health.failedRequests.push(request.url()); });
+  page.on('response', response => { if (response.status() >= 400) health.httpErrors.push(`${response.status()} ${response.url()}`); });
+
+  const initialImg = `data:image/jpeg;base64,${(await photo(600, 600, '#557799')).toString('base64')}`;
+  const config = {
+    ready: true, hasApiKey: true, hasModelReference: true, canSetDefaultReference: true,
+    modelReferences: [{ id: 'default', label: 'Default', imageUrl: initialImg, editable: true }],
+  };
+  let configReads = 0;
+  await page.route('**/api/**', route => {
+    const p = new URL(route.request().url()).pathname;
+    if (p === '/api/import/config') { configReads += 1; return route.fulfill({ json: config }); }
+    if (p === '/api/import/wardrobe') return route.fulfill({ json: [] });
+    if (p === '/api/import/jobs') return route.fulfill({ json: [] });
+    if (p === '/api/outfits') return route.fulfill({ json: { outfits: [] } });
+    return route.fulfill({ json: {} });
+  });
+
+  await page.goto('/');
+  const dialog = page.getByRole('dialog');
+  const references = dialog.getByRole('region', { name: 'Reference photos' });
+  await expect(references).toBeVisible();
+  const chooser = page.waitForEvent('filechooser');
+  await references.getByRole('button', { name: 'Replace Default reference' }).click();
+  await (await chooser).setFiles(await file('next.jpg', 700, 700, '#994455'));
+  await expect(references.getByRole('img', { name: 'New reference photo' })).toBeVisible();
+
+  for (const badReply of [
+    { status: 200, contentType: 'text/html', body: '<html>Sign in</html>' },
+    { status: 200, contentType: 'application/json', body: '{"modelReferences":' },
+    { status: 200, contentType: 'application/json', body: '{}' },
+  ]) {
+    const beforeReads = configReads;
+    await page.route('**/api/import/model-references/default', route => route.fulfill(badReply), { times: 1 });
+    await references.getByRole('button', { name: 'Replace photo', exact: true }).click();
+    await expect(references.getByRole('alert')).toContainText('couldn’t be read');
+    await expect(references.getByRole('img', { name: 'New reference photo' })).toBeVisible();
+    await expect(references.getByText(/Default reference replaced/)).toHaveCount(0);
+    expect(configReads).toBeGreaterThan(beforeReads);
+  }
+  await references.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(references.getByRole('img', { name: 'Default reference', exact: true })).toBeVisible();
+  expect(health).toEqual({ errors: [], failedRequests: [], httpErrors: [] });
+});

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import * as localFs from "node:fs/promises";
 import { readFile, rm, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import sharp from "sharp";
@@ -547,4 +548,43 @@ test("stale outfit candidate approve/reject is rejected with 409 after an upload
   // Fresh approval succeeds, and an idempotent retry of the already-accepted look still succeeds.
   await h.request(plugin, "POST", `${API}/jobs/${job.id}/outfits/${outfit.id}/approve`, { expectedImage: freshImage }, 200);
   await h.request(plugin, "POST", `${API}/jobs/${job.id}/outfits/${outfit.id}/approve`, { expectedImage: freshImage }, 200);
+});
+
+test("replaying a pending or generating variation photo returns the existing job without recreating its exclusive task", async (t) => {
+  const tasksDir = path.join(os.tmpdir(), `wardrobe-var-replay-${randomUUID()}`);
+  t.after(() => rm(tasksDir, { recursive: true, force: true }));
+  await localFs.mkdir(tasksDir, { recursive: true });
+  let createdTasks = 0;
+  const h = await hostedHarness(t, {
+    scheduleTask: async (payload) => {
+      createdTasks++;
+      // Simulate real server/task-store.mjs createTask exclusive write (flag: "wx").
+      await writeFile(path.join(tasksDir, `${payload.taskId}.json`), JSON.stringify(payload), { flag: "wx" });
+    },
+  });
+  let plugin = await h.makePlugin();
+  const source = h.originals[0];
+  const saved = await h.request(plugin, "POST", `${API}/${source.id}/variations`, {
+    requestId: randomUUID(), name: "Replay variation", expectedGarmentIds: source.garmentIds,
+    expectedImage: source.image, replacedGarmentId: "top-1", replacementGarmentId: "top-2",
+  });
+  const request = { requestId: randomUUID(), modelReferenceId: "default" };
+  const first = await h.request(plugin, "POST", `${API}/${saved.id}/photo`, request, 202);
+  assert.equal(first.status, "generating");
+  assert.equal(createdTasks, 1);
+
+  // Replay before dispatch completion through a fresh hosted plugin instance.
+  await plugin.closeBundle();
+  plugin = await h.makePlugin();
+  const replayBeforeRun = await h.request(plugin, "POST", `${API}/${saved.id}/photo`, request, 202);
+  assert.equal(replayBeforeRun.id, first.id);
+  assert.equal(replayBeforeRun.status, "generating");
+  assert.equal(createdTasks, 1, "replay must not invoke exclusive createTask again");
+
+  // Outbox recovery still discovers a saved generating job whose task was never created.
+  await rm(path.join(tasksDir, `${h.scheduled[0].taskId}.json`));
+  const pending = await plugin.pendingTasks();
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].jobId, first.id);
+  assert.equal(pending[0].taskId, h.scheduled[0].taskId);
 });

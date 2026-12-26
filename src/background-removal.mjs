@@ -1,23 +1,31 @@
 import { dataUrl, decodeUploadImage } from './image-upload.mjs';
 import { productBackground } from '../shared/product-background.mjs';
 
-export async function prepareOriginalCutout(url, { onProgress = () => {}, signal } = {}) {
+export async function prepareOriginalCutout(url, { onProgress = () => {}, signal, forceMask = false } = {}) {
   onProgress('Checking image transparency');
   const response = await fetch(url, { signal });
   if (!response.ok) throw new Error('The original image could not be loaded. Please retry.');
   const blob = await response.blob();
-  const image = await decodeUploadImage(blob);
-  const canvas = document.createElement('canvas');
-  let transparent;
-  try {
-    const scale = Math.min(1, 320 / Math.max(image.width, image.height));
-    canvas.width = Math.round(image.width * scale);
-    canvas.height = Math.round(image.height * scale);
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) throw new Error('This browser cannot prepare the image. Try another browser.');
-    ctx.drawImage(image.source, 0, 0, canvas.width, canvas.height);
-    transparent = productBackground(ctx.getImageData(0, 0, canvas.width, canvas.height).data, canvas.width, canvas.height).transparent;
-  } finally { image.close(); canvas.width = canvas.height = 1; }
+  let transparent = false;
+  if (!forceMask) {
+    const image = await decodeUploadImage(blob);
+    const canvas = document.createElement('canvas');
+    try {
+      // Inspect at the stored original's full resolution so border and sample
+      // counts match server validation identically across all image sizes.
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) throw new Error('This browser cannot prepare the image. Try another browser.');
+      try {
+        ctx.drawImage(image.source, 0, 0, canvas.width, canvas.height);
+        transparent = productBackground(ctx.getImageData(0, 0, canvas.width, canvas.height).data, canvas.width, canvas.height).transparent;
+      } catch (error) {
+        if (image.width * image.height <= 16_777_216) throw error;
+        transparent = false;
+      }
+    } finally { image.close(); canvas.width = canvas.height = 1; }
+  }
   signal?.throwIfAborted();
   if (transparent) return {};
   const mask = await new Promise((resolve, reject) => {

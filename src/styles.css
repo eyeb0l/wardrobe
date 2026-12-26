@@ -386,8 +386,11 @@ button.gallery-item:hover { border-color: var(--line-strong); box-shadow: var(--
   transform: scale(1.04) rotate(calc(var(--piece-rotation) + 2deg));
 }
 
-.viewer-art-caption.sampling {
-  transform: rotate(var(--piece-rotation));
+.viewer-art.viewer-art-caption.sampling,
+.viewer-art.viewer-art-caption.sampling:hover,
+.viewer-art.viewer-art-caption.sampling:focus-within {
+  transform: none;
+  transition: none;
 }
 
 .viewer-art-caption.sampling img {

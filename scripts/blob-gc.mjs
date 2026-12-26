@@ -73,11 +73,27 @@ export const GC_SCHEMA_SQL = [
   END $$`,
 ];
 
+const MANAGED_PATHNAME = /^wardrobe\/(?:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?:-[a-z0-9_-]+)?(?:\.[a-z0-9_-]+)?|display\/[a-f0-9]{64}(?:-[a-z0-9_-]+)?\.webp)$/i;
+
+export function managedBlobUrl(url) {
+  if (typeof url !== 'string') return false;
+  try {
+    const parsed = new URL(url);
+    return (parsed.protocol === 'https:' || parsed.protocol === 'http:')
+      && parsed.pathname.startsWith('/')
+      && MANAGED_PATHNAME.test(parsed.pathname.slice(1));
+  } catch {
+    return false;
+  }
+}
+
 // Only our own immutable uploads are eligible. Never collect arbitrary objects
 // from a shared store or act on a URL supplied by a request.
 export function managedBlob(blob) {
   return typeof blob?.url === 'string' && typeof blob.pathname === 'string'
-    && /^wardrobe\/(?:[a-f0-9-]{36}[^/]*|display\/[a-f0-9]{64}[^/]*\.webp)$/i.test(blob.pathname)
+    && MANAGED_PATHNAME.test(blob.pathname)
+    && managedBlobUrl(blob.url)
+    && new URL(blob.url).pathname === `/${blob.pathname}`
     && Number.isSafeInteger(blob.size) && blob.size >= 0;
 }
 
@@ -113,6 +129,11 @@ export async function collectBlobs({ store, db, blob, ownerToken, dryRun = false
       OR (state = 'pending' AND first_unreferenced_at <= clock_timestamp() - interval '7 days') ORDER BY first_unreferenced_at LIMIT 100`);
     for (const candidate of candidates) {
       if (Date.now() - started >= maxDurationMs) break;
+      if (!managedBlobUrl(candidate.blob_url)) {
+        await store.assertLease();
+        await db.query("DELETE FROM wardrobe_blob_gc WHERE blob_url = $1 AND state <> 'deleted'", [candidate.blob_url]);
+        continue;
+      }
       const [claimed] = await db.query("SELECT wardrobe_gc_candidate($1::uuid, $2, $3, 'claim') AS claimed", [ownerToken(), candidate.blob_url, candidate.size]);
       if (!claimed?.claimed) continue;
       await store.assertLease();

@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {detectionMetrics,summary,evaluateAttempt} from './score-vision-api-eval.mjs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import {detectionMetrics,summary,evaluateAttempt,scoreLedger} from './score-vision-api-eval.mjs';
+
+const exec = promisify(execFile);
+const scoreScript = fileURLToPath(new URL('./score-vision-api-eval.mjs', import.meta.url));
 const box={x:100,y:100,width:200,height:400};
 const gold={items:[{part:'upperbody',box}],clean:false};
 const item={part:'upperbody',boundingBox:box};
@@ -114,4 +123,57 @@ test('a fully usable frozen alternative wins before continuous objective score',
  const g={variants:[{clean:false,items:[{part:'upperbody',box:{...box,width:250}}]},{clean:false,items:[{part:'upperbody',box}]}]};
  const result=detectionMetrics({isCleanProductShot:false,items:[item]},g);
  assert.equal(result.objectiveAccepted,true);assert.equal(result.chosenVariant,1);
+});
+
+test('scorer excludes explicit not_sent reservations while keeping sent uncertain and legacy entries',async t=>{
+ const sceneCase={id:'scene-1',task:'scene',family:'scene-1',timeoutMs:30000,request:{text:{format:{schema:{type:'object',additionalProperties:false,required:['setting'],properties:{setting:{type:'string',minLength:1}}}}}}};
+ const suite={inventory:[],cases:[sceneCase]};
+ const gold={cases:{'scene-1':{}}};
+ const ledger={
+  version:1,
+  attempts:{
+   'wave1-done':{id:'wave1-done',caseId:'scene-1',config:'luna-medium',repeat:1,status:'completed',dispatchState:'sending',httpStatus:200,latencyMs:120,reservedNanoUsd:500000,chargedNanoUsd:200000,cost:{lowerNanoUsd:200000,upperNanoUsd:200000},response:{apiStatus:'completed',parsed:{setting:'A quiet stone courtyard.'}}},
+   'wave1-uncertain':{id:'wave1-uncertain',caseId:'scene-1',config:'sol-low',repeat:1,status:'reserved',dispatchState:'sending',reservedNanoUsd:900000,chargedNanoUsd:null},
+   'wave2-unsent':{id:'wave2-unsent',caseId:'scene-1',config:'sol-low',repeat:2,status:'reserved',dispatchState:'not_sent',reservedNanoUsd:1234000,chargedNanoUsd:null},
+   'legacy-reserved':{id:'legacy-reserved',caseId:'scene-1',config:'terra-low',repeat:1,status:'reserved',reservedNanoUsd:750000,chargedNanoUsd:null},
+  },
+ };
+ const grades={'wave1-done':{ratings:[4,4,4,4],criticalFlags:[]}};
+ const scored=scoreLedger(suite,ledger,gold,grades);
+ assert.deepEqual(scored.rows.map(r=>r.attemptId),['wave1-done','wave1-uncertain','legacy-reserved']);
+ assert.equal(scored.summary['luna-medium'].attempts,1);
+ assert.equal(scored.summary['luna-medium'].accepted,1);
+ assert.equal(scored.summary['sol-low'].attempts,1);
+ assert.equal(scored.summary['sol-low'].accepted,0);
+ assert.equal(scored.summary['sol-low'].costUpperUsd,0.0009);
+ assert.equal(scored.summary['terra-low'].attempts,1);
+ assert.equal(scored.summary['terra-low'].accepted,0);
+ assert.equal(scored.summary['terra-low'].costUpperUsd,0.00075);
+ assert.equal(ledger.attempts['wave2-unsent'].reservedNanoUsd,1234000,'ledger reservation itself is preserved');
+
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'score-api-eval-unsent-'));
+ t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+ const suiteFile=path.join(dir,'suite.json'),ledgerFile=path.join(dir,'ledger.json'),goldFile=path.join(dir,'gold.json'),gradesFile=path.join(dir,'grades.json'),outFile=path.join(dir,'scores.json');
+ const originalLedgerText=JSON.stringify(ledger,null,2);
+ await Promise.all([
+  fs.writeFile(suiteFile,JSON.stringify(suite)),
+  fs.writeFile(ledgerFile,originalLedgerText),
+  fs.writeFile(goldFile,JSON.stringify(gold)),
+  fs.writeFile(gradesFile,JSON.stringify(grades)),
+ ]);
+ await exec(process.execPath,[scoreScript,suiteFile,ledgerFile,goldFile,gradesFile,outFile]);
+ const cliOut=JSON.parse(await fs.readFile(outFile,'utf8'));
+ assert.deepEqual(cliOut.rows.map(r=>r.attemptId),['wave1-done','wave1-uncertain','legacy-reserved']);
+ assert.equal(cliOut.summary['sol-low'].costUpperUsd,0.0009);
+ assert.equal(await fs.readFile(ledgerFile,'utf8'),originalLedgerText);
+});
+
+test('API scorer rejects responses carrying inherited Object.prototype property names',()=>{
+ const sceneCase={id:'scene-proto',task:'scene',family:'scene-proto',timeoutMs:30000,request:{text:{format:{schema:{type:'object',additionalProperties:false,required:['setting'],properties:{setting:{type:'string',minLength:1}}}}}}};
+ const parsed=JSON.parse('{"setting":"A quiet room","constructor":1}');
+ const result=evaluateAttempt(sceneCase,attempt(parsed),{},grade(4));
+ assert.equal(result.accepted,false);
+ assert.equal(result.quality,0);
+ assert.ok(result.flags.includes('schema_failure'));
+ assert.ok(result.schemaErrors.some(e=>e.includes('constructor')));
 });

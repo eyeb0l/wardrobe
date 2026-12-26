@@ -252,6 +252,18 @@ test("meaningful product selectors remain distinct and requested variants take p
   ]);
   const result = extractWebsiteProduct(`<link rel="canonical" href="${url}">` + records, url + "/?size=m&utm_source=email&variant=blue");
   assert.equal(result.source.name, product.name);
+  // A requested variant identified by a local @id fragment still takes priority over the generic canonical URL.
+  const fragmentVariant = extractWebsiteProduct(`<link rel="canonical" href="${url}">` + ld([
+    { "@type": "Product", "@id": `${url}?variant=blue#product`, name: "Blue shirt", color: "Blue", image: "/blue.png" },
+    { "@type": "Product", url, name: "Red shirt", color: "Red", image: "/red.png" },
+  ]), `${url}?variant=blue`);
+  assert.equal(fragmentVariant.source.name, "Blue shirt");
+  assert.deepEqual(fragmentVariant.imageUrls, ["https://shop.example/blue.png"]);
+  assert.throws(() => extractWebsiteProduct(`<link rel="canonical" href="${url}">` + ld([
+    { "@type": "Product", "@id": `${url}?variant=blue#a`, name: "Blue A", image: "/a.png" },
+    { "@type": "Product", "@id": `${url}?variant=blue#b`, name: "Blue B", image: "/b.png" },
+    { "@type": "Product", url, name: "Canonical", image: "/canonical.png" },
+  ]), `${url}?variant=blue`), /several products/);
   assert.throws(() => extractWebsiteProduct(records, url + "?variant=green&size=m"), /several products/);
   assert.throws(() => extractWebsiteProduct(ld([
     { ...product, url: "/product?id=1" }, { ...product, url: "/product?id=2" },
@@ -376,6 +388,27 @@ test("duplicate image fallbacks are bounded, preserve social fallbacks and exclu
   const result = extractWebsiteProduct(ld(records) + '<meta property="og:image" content="/social.png">', url);
   assert.deepEqual(result.imageUrls, ["https://shop.example/shirt.png",
     "https://shop.example/alternate-0.png", "https://shop.example/alternate-1.png", "https://shop.example/alternate-2.png", "https://shop.example/social.png"]);
+});
+
+test("social fallbacks do not reintroduce a conflicting variant image when the selected photo fails", async () => {
+  const png = await sharp({ create: { width: 80, height: 120, channels: 4, background: "#445566" } }).png().toBuffer();
+  const html = ld([
+    { "@type": "Product", url, name: "Blue shirt", color: "Blue", sku: "SKU-B", image: "/blue.jpg" },
+    { "@type": "Product", url, name: "Red shirt", color: "Red", sku: "SKU-R", image: "/red.jpg" },
+  ]) + '<meta property="og:image" content="/red.jpg"><meta name="twitter:image" content="/neutral.jpg">';
+  const extracted = extractWebsiteProduct(html, url);
+  assert.equal(extracted.source.sku, "SKU-B");
+  assert.deepEqual(extracted.imageUrls, ["https://shop.example/blue.jpg", "https://shop.example/neutral.jpg"]);
+  const calls = [];
+  const imported = await importWebsiteProduct(url, { fetchResource: async (value, { kind }) => {
+    if (kind === "page") return { url: value, bytes: Buffer.from(html) };
+    calls.push(value);
+    if (value.endsWith("blue.jpg")) throw new Error("Unavailable");
+    return { url: value, bytes: png };
+  } });
+  assert.deepEqual(calls, ["https://shop.example/blue.jpg", "https://shop.example/neutral.jpg"]);
+  assert.equal(imported.source.sku, "SKU-B");
+  assert.equal(imported.source.imageUrl, "https://shop.example/neutral.jpg");
 });
 
 test("import falls back to social images after private, unavailable and undecodable structured images", async () => {

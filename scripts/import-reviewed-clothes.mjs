@@ -31,26 +31,43 @@ function stableUuid(hash) {
 const STATUSES = ["generate", "hold", "accepted"];
 const MAX_TAGS = 12;
 
+function optionalNonEmptyString(value, slug, field) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string" || !value.trim()) throw new Error(`${slug}: ${field} must be a non-empty string`);
+  return value;
+}
+
+function validModelReferenceId(value) {
+  if (value === "default") return true;
+  const match = value.match(/^model-reference-([1-9]\d*)$/);
+  return Boolean(match && Number.isSafeInteger(Number(match[1])) && Number(match[1]) >= 2);
+}
+
 function normalizeItem(item) {
+  if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("Manifest item must be an object");
   const slug = safeSlug(item.slug);
   // A misspelt status would otherwise drop a reviewed item without a word.
   if (!STATUSES.includes(item.status)) throw new Error(`${slug}: status must be one of ${STATUSES.join(", ")}`);
   if (item.status !== "accepted") return null;
+  const file = optionalNonEmptyString(item.file, slug, "file") || `${slug}.png`;
+  const modeledFile = optionalNonEmptyString(item.modeledFile, slug, "modeledFile");
+  const modelReferenceId = optionalNonEmptyString(item.modelReferenceId, slug, "modelReferenceId");
   // A modelled photo always names the reference it was made from; never assume "default".
-  if (Boolean(item.modeledFile) !== Boolean(item.modelReferenceId)) throw new Error(`${slug}: give modeledFile and modelReferenceId together, or neither for a cutout-only import`);
-  if (item.modeledSetting != null && !item.modeledFile) throw new Error(`${slug}: modeledSetting needs a modeledFile`);
+  if (Boolean(modeledFile) !== Boolean(modelReferenceId)) throw new Error(`${slug}: give modeledFile and modelReferenceId together, or neither for a cutout-only import`);
+  if (modelReferenceId && !validModelReferenceId(modelReferenceId)) throw new Error(`${slug}: invalid modelReferenceId`);
+  if (item.modeledSetting != null && !modeledFile) throw new Error(`${slug}: modeledSetting needs a modeledFile`);
   if (!PARTS.has(item.part)) throw new Error(`${slug}: invalid part ${item.part}`);
-  if (!HEX.test(item.color)) throw new Error(`${slug}: color must be a six-digit hex value`);
-  if (item.secondaryColor !== null && item.secondaryColor !== undefined && !HEX.test(item.secondaryColor)) throw new Error(`${slug}: secondaryColor must be null or a six-digit hex value`);
+  if (typeof item.color !== "string" || !HEX.test(item.color)) throw new Error(`${slug}: color must be a six-digit hex value`);
+  if (item.secondaryColor !== null && item.secondaryColor !== undefined && (typeof item.secondaryColor !== "string" || !HEX.test(item.secondaryColor))) throw new Error(`${slug}: secondaryColor must be null or a six-digit hex value`);
   const tags = Array.isArray(item.tags)
     ? item.tags.filter((tag) => typeof tag === "string").map((tag) => tag.trim().toLowerCase()).filter(Boolean)
     : [];
   if (tags.length > MAX_TAGS) throw new Error(`${slug}: use at most ${MAX_TAGS} tags`);
   return {
     slug,
-    file: item.file || `${slug}.png`,
-    modelReferenceId: item.modelReferenceId || null,
-    modeledFile: typeof item.modeledFile === "string" && item.modeledFile ? item.modeledFile : null,
+    file,
+    modelReferenceId,
+    modeledFile,
     modeledSetting: item.modeledSetting == null ? null : normalizeModeledSetting(item.modeledSetting),
     name: typeof item.name === "string" && item.name.trim() ? item.name.trim().slice(0, 120) : slug.split("-").map((word) => word[0].toUpperCase() + word.slice(1)).join(" "),
     part: item.part,
@@ -106,7 +123,7 @@ export async function importReviewedClothes({ items, modeled, manifest, selected
       modeledBytes = await validateModeledPng(await stagedFile(modeled, item.modeledFile), item.slug);
       modeledAssetName = `${id}-modeled-${createHash('sha256').update(modeledBytes).digest('hex')}.png`;
     }
-    if (item.modelReferenceId && !/^(default|model-reference-(?:[2-9]|[1-9]\d+))$/.test(item.modelReferenceId)) throw new Error(`${item.slug}: invalid modelReferenceId`);
+    if (item.modelReferenceId && !validModelReferenceId(item.modelReferenceId)) throw new Error(`${item.slug}: invalid modelReferenceId`);
     prepared.push({ ...item, bytes, uuid, id, assetName: `${id}-garment.png`, modeledBytes, modeledAssetName });
   }
   if (new Set(prepared.map(item => item.id)).size !== prepared.length) throw new Error('The batch contains duplicate cutouts; reconcile the manifest first.');

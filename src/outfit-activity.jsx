@@ -24,6 +24,10 @@ export function OutfitActivity({ outfit, itemsById, busy, error, notice, onChang
   const today = localDate();
   const history = [...(outfit.wearHistory || [])].sort((a, b) => b.date.localeCompare(a.date));
   const todayEntry = history.find((event) => event.date === today);
+  const confirmedPlanEntry = notice?.outfitId === outfit.id && notice.planConfirmed && notice.eventId
+    ? history.find((event) => event.id === notice.eventId)
+    : null;
+  const laundryEntry = confirmedPlanEntry || todayEntry;
   const dateEntry = history.find((event) => event.date === date);
   return <section className="outfit-activity" aria-label="Favourites and wearing history">
     <div className="outfit-action-row">
@@ -36,7 +40,7 @@ export function OutfitActivity({ outfit, itemsById, busy, error, notice, onChang
     <p className="outfit-small"><WearSummary outfit={outfit} /></p>
     {notice?.outfitId === outfit.id ? <div className="outfit-activity-notice" role="status"><span>{notice.text}</span>{notice.eventId && history.some((event) => event.id === notice.eventId) ? <button type="button" className="outfit-text-button" disabled={busy} onClick={() => onChange(outfit, `wears/${notice.eventId}/remove`, {})}>Undo</button> : null}</div> : null}
     {error ? <p className="outfit-error" role="alert">{error}</p> : null}
-    {todayEntry && onAvailabilityChange ? <WornLaundry key={todayEntry.id} entry={todayEntry} itemsById={itemsById} busy={busy} onChange={onAvailabilityChange} wardrobeError={wardrobeError} onRefresh={onRefreshWardrobe} /> : null}
+    {laundryEntry && onAvailabilityChange ? <WornLaundry key={laundryEntry.id} entry={laundryEntry} itemsById={itemsById} busy={busy} onChange={onAvailabilityChange} wardrobeError={wardrobeError} onRefresh={onRefreshWardrobe} /> : null}
     <details className="outfit-wear-history">
       <summary>Log another date or edit history</summary>
       <form onSubmit={(event) => { event.preventDefault(); void onChange(outfit, "wears", { date, garmentIds: pieces }); }}>

@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildOutfitPrompt } from "./outfit-api.mjs";
-import { validateSelection } from "../shared/outfit-selection.mjs";
+import { OUTFIT_PARTS, validateSelection } from "../shared/outfit-selection.mjs";
 
 const OUTER = ["none", "full-front-opening", "pullover", "closed-uncertain"];
 const USAGE = `Usage: node scripts/outfit-prompt.mjs <outfit.json>
@@ -22,8 +22,9 @@ Prints the same prompt the app sends, with references ordered identity, top, bot
 export function renderOutfitPrompt(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("The outfit must be a JSON object.");
   for (const key of ["name", "setting"]) if (typeof input[key] !== "string" || !input[key].trim()) throw new Error(`"${key}" is required.`);
-  if (!Array.isArray(input.garments) || input.garments.some(item => !item || typeof item.name !== "string" || typeof item.part !== "string")) throw new Error('"garments" must list { id, name, part } for every selected piece.');
-  const garments = input.garments.map((item, index) => ({ ...item, id: String(item.id ?? index) }));
+  if (!Array.isArray(input.garments) || input.garments.some(item => !item || typeof item !== "object" || typeof item.id !== "string" || !item.id.trim() || typeof item.name !== "string" || !item.name.trim() || typeof item.part !== "string")) throw new Error('"garments" must list { id, name, part } for every selected piece.');
+  if (input.garments.some(item => !OUTFIT_PARTS.includes(item.part))) throw new Error(`Every garment "part" must be one of: ${OUTFIT_PARTS.join(", ")}.`);
+  const garments = input.garments.map(item => ({ ...item }));
   const ordered = validateSelection(garments.map(item => item.id), new Map(garments.map(item => [item.id, item])));
   const outer = ordered.some(item => item.part === "wholebody_up");
   const construction = input.outerLayerConstruction ?? (outer ? undefined : "none");

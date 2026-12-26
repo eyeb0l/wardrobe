@@ -51,6 +51,54 @@ test("timeouts bound fetch and body even when the transport ignores abort", asyn
   await assert.rejects(rankWithDecisions(options("body-timeout", { timeoutMs: 5, fetch: async () => ({ ok: true, json: async () => new Promise(() => {}) }) })), { status: 504 });
 });
 
+test("shared followers honor their own timeout without aborting the leader or spending twice", async () => {
+  const gate = Promise.withResolvers(), started = Promise.withResolvers();
+  let calls = 0, charges = 0, leaderDone = false;
+  const logs = [];
+  const base = options("shared-follower-timeout", {
+    beforePaidCall: async () => { charges++; },
+    usageLog: async (record) => { logs.push(record); },
+    fetch: async (_, init) => {
+      calls++;
+      started.resolve();
+      await gate.promise;
+      leaderDone = true;
+      return Response.json(decisionsResponse(JSON.parse(init.body)));
+    },
+  });
+  const leader = rankWithDecisions({ ...base, timeoutMs: 1000 });
+  await started.promise;
+  let followerLeaseEvents = [];
+  const shortFollower = rankWithDecisions({
+    ...base,
+    timeoutMs: 10,
+    outsideLease: async (fn) => {
+      followerLeaseEvents.push("release");
+      try { return await fn(); }
+      finally { followerLeaseEvents.push("reacquire"); }
+    },
+  });
+  const patientFollower = rankWithDecisions({ ...base, timeoutMs: 1000 });
+  await assert.rejects(shortFollower, { status: 504 });
+  assert.equal(leaderDone, false, "short follower times out before the leader resolves");
+  assert.deepEqual(followerLeaseEvents, ["release", "reacquire"]);
+  gate.resolve();
+  const [leaderResult, patientResult] = await Promise.all([leader, patientFollower]);
+  assert.equal(leaderResult.cached, false);
+  assert.equal(patientResult.cached, true);
+  assert.deepEqual([calls, charges], [1, 1]);
+  const cached = await rankWithDecisions({ ...base, timeoutMs: 1000 });
+  assert.equal(cached.cached, true);
+  assert.deepEqual([calls, charges], [1, 1]);
+  const leaderLog = logs.find(entry => entry.source === "provider" && entry.outcome === "succeeded");
+  const patientLog = logs.find(entry => entry.source === "shared" && entry.outcome === "succeeded");
+  const timedOutLog = logs.find(entry => entry.source === "shared" && entry.outcome === "failed");
+  assert.ok(leaderLog?.attemptId);
+  assert.equal(patientLog.attemptId, leaderLog.attemptId);
+  assert.equal(timedOutLog.failure, "timeout");
+  assert.equal(timedOutLog.attemptId, leaderLog.attemptId);
+});
+
 test("shared queue caps provider work at two, serializes quota and deduplicates queued work", async () => {
   const gates = Array.from({ length: 5 }, () => Promise.withResolvers());
   const started = gates.map(() => Promise.withResolvers());

@@ -17,9 +17,10 @@ export const pairKey = (ids, inventory) => ids.filter((id) => BASE_PARTS.include
  * in reference order: top, bottom, outer layer, shoes, accessory.
  */
 export function validateSelection(ids, inventory) {
-  if (!Array.isArray(ids) || ids.length < 2 || ids.length > 5 || ids.some((id) => typeof id !== "string") || new Set(ids).size !== ids.length) throw fail("Outfits must use distinct local garment IDs.");
+  if (!Array.isArray(ids) || ids.length < 2 || ids.length > 5 || ids.some((id) => typeof id !== "string" || !id.trim()) || new Set(ids).size !== ids.length) throw fail("Outfits must use distinct local garment IDs.");
   const selected = ids.map((id) => inventory.get(id));
   if (selected.some((item) => !item)) throw fail("A selected wardrobe garment is missing or its local image is unavailable. Restore it before retrying.", 409);
+  if (selected.some((item) => !OUTFIT_PARTS.includes(item.part))) throw fail("Each outfit may only use supported outfit garment categories.");
   for (const part of OUTFIT_PARTS) {
     const count = selected.filter((item) => item.part === part).length;
     if (count > 1 || (BASE_PARTS.includes(part) && count !== 1)) throw fail("Each outfit requires exactly one top and bottom, and at most one item of each optional category.");

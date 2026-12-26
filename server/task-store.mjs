@@ -30,7 +30,7 @@ export async function reservePaidCall(kind) {
   // Legacy aggregate usage remains charged to images for the rest of that day.
   // Keep `calls` for compatibility with older backups and conservative rollback.
   const field = kind === "image" ? "calls" : "textCalls";
-  const count = usage[field] ?? (field === "textCalls" ? 0 : NaN);
+  const count = usage[field] === undefined && field === "textCalls" ? 0 : usage[field];
   if (!Number.isSafeInteger(count) || count < 0) throw new Error("Invalid daily API usage");
   const fallback = kind === "image" ? 40 : 1000;
   const configured = Number(kind === "image"

@@ -8,15 +8,18 @@ import { decisionsResponse, decisionMetadata } from "./test-helpers/decisions-re
 import { withStorage } from "./storage-fs.mjs";
 import { createServer } from "node:http";
 import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 
 const API = "/api/outfits/discovery";
+const TEST_BASE_URL = "https://discovery-test.invalid/v1";
 async function setup(t, options = {}) {
   const h = await harness(t);
   await h.close();
   const calls = [], charges = [];
-  const env = { WARDROBE_DATA_DIR: h.dataDir, WARDROBE_DECISIONS_ENABLED: "1", OPENAI_API_KEY: "fake-test-key", ...options.env };
+  const env = { WARDROBE_DATA_DIR: h.dataDir, WARDROBE_DECISIONS_ENABLED: "1", OPENAI_API_KEY: "fake-test-key", OPENAI_API_BASE_URL: TEST_BASE_URL, ...options.env };
+  const expectedUrl = `${env.OPENAI_API_BASE_URL.replace(/\/$/, "")}/decisions`;
   const make = () => wardrobeDiscoveryApi({ env, timeoutMs: options.timeoutMs, beforePaidCall: async (kind) => { charges.push(kind); }, fetch: async (url, init) => {
-    assert.equal(url, "https://api.openai.com/v1/decisions");
+    assert.equal(url, expectedUrl);
     const body = JSON.parse(init.body); calls.push(body);
     if (options.fetch) return options.fetch(body);
     return Response.json(decisionsResponse(body));
@@ -194,7 +197,29 @@ test("a failed candidate stops later dispatches and returns no partial recommend
   assert.equal(result.rankings, undefined);
 });
 
-test("a disconnected browser never dispatches the remaining candidates", async (t) => {
+async function awaitStartOrEarlyExit(started, request, timeoutMs = 5_000) {
+  const timer = new AbortController();
+  try {
+    const outcome = await Promise.race([
+      started.then(() => ({ kind: "started" })),
+      request.then(
+        (response) => ({ kind: "settled", status: response.status }),
+        (error) => ({ kind: "rejected", error }),
+      ),
+      delay(timeoutMs, { kind: "timeout" }, { signal: timer.signal }),
+    ]);
+    if (outcome.kind !== "started") {
+      const detail = outcome.kind === "settled" ? `HTTP ${outcome.status}`
+        : outcome.kind === "rejected" ? outcome.error?.message || "request rejected"
+        : "timed out waiting for candidate dispatch";
+      throw new Error(`Discovery request ended before second candidate started: ${detail}`);
+    }
+  } finally {
+    timer.abort();
+  }
+}
+
+test("a disconnected browser never dispatches the remaining candidates", { timeout: 10_000 }, async (t) => {
   let reached, release, finished, disconnected;
   const started = new Promise((resolve) => { reached = resolve; });
   const gate = new Promise((resolve) => { release = resolve; });
@@ -211,13 +236,61 @@ test("a disconnected browser never dispatches the remaining candidates", async (
   await once(server, "listening");
   t.after(async () => { release(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); });
   const controller = new AbortController();
-  const request = fetch(`http://127.0.0.1:${server.address().port}${API}/rank`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ brief: "Dinner" }), signal: controller.signal }).catch(() => null);
-  await started;
+  const request = fetch(`http://127.0.0.1:${server.address().port}${API}/rank`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ brief: "Dinner" }), signal: controller.signal });
+  await awaitStartOrEarlyExit(started, request);
   controller.abort();
-  await request; await closed;
+  await request.catch(() => null); await closed;
   release(); await done;
   assert.equal(h.calls.length, 2);
   assert.deepEqual(h.charges, ["text", "text"]);
+});
+
+test("disconnect wait fails fast on an early 502 and closes its server without hanging", { timeout: 10_000 }, async (t) => {
+  const originalBaseUrl = process.env.OPENAI_API_BASE_URL;
+  process.env.OPENAI_API_BASE_URL = "https://fixture.invalid/v1";
+  t.after(() => { if (originalBaseUrl === undefined) delete process.env.OPENAI_API_BASE_URL; else process.env.OPENAI_API_BASE_URL = originalBaseUrl; });
+  const started = new Promise(() => {});
+  const h = await setup(t, { fetch: async () => new Response("upstream failure", { status: 503 }) });
+  let handler;
+  h.plugin.configureServer({ middlewares: { use(value) { handler = value; } } });
+  const server = createServer(async (req, res) => { await handler(req, res, () => res.end()); });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); });
+  const request = fetch(`http://127.0.0.1:${server.address().port}${API}/rank`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ brief: "Dinner" }) });
+  await assert.rejects(awaitStartOrEarlyExit(started, request), /HTTP 502/);
+});
+
+test("outfit harness isolates and restores ambient API key, base URL and complexity settings across multiple harnesses", async (t) => {
+  const ambient = {
+    OPENAI_API_KEY: "ambient-key",
+    OPENAI_API_BASE_URL: "https://ambient.invalid/v1",
+    OPENAI_IMAGE_COMPLEXITY: "medium",
+    OPENAI_MODELED_COMPLEXITY: "high",
+    OPENAI_MARKUP_COMPLEXITY: "high",
+  };
+  const saved = Object.fromEntries(Object.keys(ambient).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, ambient);
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  });
+  await t.test("two harnesses in one test isolate ambient values", async (st) => {
+    const first = await harness(st, { env: { OPENAI_API_KEY: "" } });
+    const second = await harness(st);
+    assert.equal(process.env.OPENAI_API_KEY, undefined);
+    assert.equal(process.env.OPENAI_IMAGE_COMPLEXITY, undefined);
+    assert.equal(process.env.OPENAI_MODELED_COMPLEXITY, undefined);
+    assert.equal(process.env.OPENAI_MARKUP_COMPLEXITY, undefined);
+    await first.request("POST", "/api/outfits/original-1/accessories", {}, 503);
+    assert.equal(first.requests.length, 0);
+    await second.settled((await second.create()).id);
+    assert.equal(second.requests.find((item) => item.kind === "edit").form.has("complexity"), false);
+  });
+  for (const [key, value] of Object.entries(ambient)) {
+    assert.equal(process.env[key], value, `${key} must be restored after multiple harnesses in one test`);
+  }
 });
 
 

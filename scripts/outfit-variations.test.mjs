@@ -165,3 +165,33 @@ test('request identities normalize UUID case and a rejected old photo cannot com
   await h.request('POST', `${API}/${saved.id}/accessories`, {}, 409);
   assert.equal(h.requests.length, 2);
 });
+
+test('manual upload to a rejected stale variation job is blocked when a newer job is open or the variation is modelled', async t => {
+  const h = await harness(t);
+  const saved = await save(h);
+  const jobA = await photo(h, saved);
+  const reviewA = await h.settled(jobA.id);
+  await h.action(reviewA, reviewA.outfits[0], 'reject');
+
+  const jobB = await photo(h, saved);
+  const reviewB = await h.settled(jobB.id);
+  assert.equal(reviewB.status, 'review');
+
+  const uploadPayload = { imageDataUrl: `data:image/png;base64,${(await h.image('#667788', 1024, 1024)).toString('base64')}` };
+  const jobADir = path.join(h.dataDir, 'outfit-jobs', jobA.id);
+  const filesBefore = (await import('node:fs/promises')).readdir(jobADir);
+  const beforeList = (await filesBefore).sort();
+
+  // Stale upload to rejected job A must fail with 409 without writing a candidate file.
+  await h.action(reviewA, reviewA.outfits[0], 'upload', uploadPayload, 409);
+  assert.deepEqual((await (await import('node:fs/promises')).readdir(jobADir)).sort(), beforeList);
+  assert.equal((await h.request('GET', `${API}/jobs/${jobA.id}`)).outfits[0].status, 'rejected');
+
+  // Job B remains approvable and updates the variation to modelled.
+  await h.action(reviewB, reviewB.outfits[0], 'approve');
+  assert.equal((await collection(h)).find(o => o.id === saved.id).imageKind, 'modelled');
+
+  // Uploading to rejected job A after the target is already modelled also fails with 409 without writing.
+  await h.action(reviewA, reviewA.outfits[0], 'upload', uploadPayload, 409);
+  assert.deepEqual((await (await import('node:fs/promises')).readdir(jobADir)).sort(), beforeList);
+});

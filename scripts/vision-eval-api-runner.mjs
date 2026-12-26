@@ -116,8 +116,8 @@ export function summarizeLedger(ledger) {
   return { capUsd: dollars(ledger.capNanoUsd), observedUsageLowerUsd: dollars(attempts.reduce((s, a) => s + (a.cost?.lowerNanoUsd ?? 0), 0)), observedUsageUpperUsd: dollars(attempts.reduce((s, a) => s + (a.cost?.upperNanoUsd ?? 0), 0)), committedUsd: dollars(committedNano), exactUsageUsd: dollars(measuredNano), reservedUnreconciledUsd: dollars(committedNano - measuredNano), remainingUsd: dollars(Math.max(0, ledger.capNanoUsd - committedNano)), attempts: attempts.filter(a => a.dispatchState !== 'not_sent').length, reservedNotSent: attempts.filter(a => a.dispatchState === 'not_sent').length, completed: attempts.filter(a => a.status === 'completed').length, incomplete: attempts.filter(a => a.status === 'incomplete').length, uncertain: attempts.filter(a => a.dispatchState !== 'not_sent' && ['reserved', 'uncertain'].includes(a.status)).length };
 }
 
-export async function materializeImages(value, baseDir) {
-  if (Array.isArray(value)) return Promise.all(value.map(v => materializeImages(v, baseDir)));
+export async function materializeImages(value, baseDir, imageHashes) {
+  if (Array.isArray(value)) return Promise.all(value.map(v => materializeImages(v, baseDir, imageHashes)));
   if (!value || typeof value !== 'object') return value;
   if (value.type === 'input_image') {
     const item = { ...value };
@@ -127,13 +127,18 @@ export async function materializeImages(value, baseDir) {
       const mime = item.mime_type ?? ({ '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' })[ext];
       insist(['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(mime), 'Unsupported image type');
       const bytes = await readFile(path.resolve(baseDir, item.image_path));
+      if (imageHashes) {
+        const expected = Object.hasOwn(imageHashes, item.image_path) ? imageHashes[item.image_path] : null;
+        insist(typeof expected === 'string' && /^[a-f0-9]{64}$/i.test(expected), `Missing or invalid image hash for ${item.image_path}`);
+        insist(hash(bytes) === expected.toLowerCase(), `Frozen input image changed: ${item.image_path}`);
+      }
       item.image_url = `data:${mime};base64,${bytes.toString('base64')}`;
       delete item.image_path; delete item.mime_type;
     }
     insist(typeof item.image_url === 'string' && /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(item.image_url), 'Freeze images locally; remote images and file IDs are not allowed');
     return item;
   }
-  return Object.fromEntries(await Promise.all(Object.entries(value).map(async ([k, v]) => [k, await materializeImages(v, baseDir)])));
+  return Object.fromEntries(await Promise.all(Object.entries(value).map(async ([k, v]) => [k, await materializeImages(v, baseDir, imageHashes)])));
 }
 function validateRequest(request) {
   const allowed = new Set(['model', 'input', 'instructions', 'text', 'reasoning', 'store', 'service_tier', 'max_output_tokens', 'temperature', 'top_p', 'prompt_cache_key', 'prompt_cache_retention', 'prompt_cache_options', 'truncation', 'metadata']);
@@ -151,6 +156,7 @@ export async function buildSchedule({ manifest, baseDir, phase, configNames, cas
   insist(caseIds.length && new Set(caseIds).size === caseIds.length, 'Name unique cases explicitly');
   insist(Array.isArray(manifest.cases), 'Manifest must contain cases');
   insist(new Set(manifest.cases.map(c => c.id)).size === manifest.cases.length, 'Duplicate manifest case IDs');
+  if (manifest.imageHashes !== undefined) insist(manifest.imageHashes && typeof manifest.imageHashes === 'object' && !Array.isArray(manifest.imageHashes), 'Manifest imageHashes must be an object');
   const cases = caseIds.map(id => { const c = manifest.cases.find(c => c.id === id); insist(c, `Unknown case: ${id}`); return c; });
   const items = [];
   for (const c of cases) {
@@ -159,7 +165,7 @@ export async function buildSchedule({ manifest, baseDir, phase, configNames, cas
     insist(allowedSplits.includes(c.split), `Case split conflicts with ${phase}: ${c.id}`);
     const cap = manifest.outputCaps?.[c.task];
     insist(int(cap) && cap > 0 && cap <= 128_000, `Missing/invalid common output cap for task ${c.task}`);
-    const request = await materializeImages(c.request, baseDir);
+    const request = await materializeImages(c.request, baseDir, manifest.imageHashes);
     validateRequest(request);
     for (let repeat = 1; repeat <= repeats; repeat++) {
       const blockId = hash(`${seed}:${c.id}:${repeat}`);

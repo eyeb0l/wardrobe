@@ -11,7 +11,7 @@ const initial = [
 
 const test = base.extend({
   wardrobe: async ({ page, context }, use, info) => {
-    const state = { items: structuredClone(initial), patches: [], scans: [], scanReply: null };
+    const state = { items: structuredClone(initial), patches: [], scans: [], scanReply: null, scanGate: null, patchGate: null };
     const health = { errors: [], failedRequests: [], httpErrors: [] };
     const expected = (status, url) => status === 422 && new URL(url).pathname === '/api/import/care-label/scan';
     page.on('pageerror', e => health.errors.push(e.message));
@@ -29,6 +29,7 @@ const test = base.extend({
       if (p === '/api/outfits') return route.fulfill({ json: { outfits: [] } });
       if (p === '/api/import/care-label/scan' && method === 'POST') {
         const body = route.request().postDataJSON(); state.scans.push(body);
+        if (state.scanGate) { const gate = state.scanGate; state.scanGate = null; gate.started.resolve(); await gate.release.promise; }
         if (state.scanReply) return route.fulfill(state.scanReply);
         return route.fulfill({ json: { care: { wash: 'machine-30-gentle', bleach: 'no', iron: 'low', notes: 'Wash inside out' } } });
       }
@@ -36,6 +37,7 @@ const test = base.extend({
       if (edit && method === 'PATCH') {
         const body = route.request().postDataJSON(), item = state.items.find(i => i.id === edit[1]);
         state.patches.push(body);
+        if (state.patchGate) { const gate = state.patchGate; state.patchGate = null; gate.started.resolve(); await gate.release.promise; }
         const { care, ...changes } = body.changes;
         Object.assign(item, changes, { revision: crypto.randomUUID() });
         if (care) item.care = Object.fromEntries(Object.entries(care).filter(([, value]) => value)); else delete item.care;
@@ -108,4 +110,33 @@ test('care label: manual entry, unreadable scan and clearing', async ({ page, wa
   await expect(dialog.getByText('Changes saved.', { exact: true })).toBeVisible();
   expect(wardrobe.patches.at(-1).changes.care).toBeNull();
   expect(wardrobe.items.find(item => item.id === 'wool').care).toBeUndefined();
+});
+
+test('01-25: active care scan prevents overwriting Save, and active Save disables scanning in both deferred orders', async ({ page, wardrobe }) => {
+  const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+
+  // Order 1: care scan in flight disables Save until the scan settles, preserving summary, draft and saved care.
+  const { dialog, care } = await open(page, 'Navy blouse');
+  await care.locator('summary').click();
+  const scanStarted = deferred(), releaseScan = deferred();
+  wardrobe.scanGate = { started: scanStarted, release: releaseScan };
+  await care.locator('input[type=file]').setInputFiles({ name: 'label.jpg', mimeType: 'image/jpeg', buffer: label });
+  await scanStarted.promise;
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  releaseScan.resolve();
+  await expect(care.getByRole('status')).toHaveText('Read 3 instructions from the label. Check them, then save.');
+  await expect(care.locator('summary')).toContainText('Wash at 30°C, gentle');
+  await expect(care.getByRole('combobox', { name: 'Washing', exact: true })).toHaveValue('machine-30-gentle');
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+
+  // Order 2: deferred Save disables scanning while PATCH is in flight, then commits the scanned care.
+  const patchStarted = deferred(), releasePatch = deferred();
+  wardrobe.patchGate = { started: patchStarted, release: releasePatch };
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await patchStarted.promise;
+  await expect(care.getByRole('button', { name: 'Scan care label', exact: true })).toBeDisabled();
+  releasePatch.resolve();
+  await expect(dialog.getByText('Changes saved.', { exact: true })).toBeVisible();
+  expect(wardrobe.patches.at(-1).changes.care).toEqual({ wash: 'machine-30-gentle', bleach: 'no', iron: 'low', notes: 'Wash inside out' });
+  expect(wardrobe.items.find(item => item.id === 'navy').care).toEqual({ wash: 'machine-30-gentle', bleach: 'no', iron: 'low', notes: 'Wash inside out' });
 });

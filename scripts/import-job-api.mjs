@@ -4,11 +4,11 @@ import { automaticChromaCleanup, inspectFinishedCutout } from "./automatic-chrom
 import { normalizeGeneratedTransparency, NATIVE_TRANSPARENCY_RECIPE } from "./native-transparent-cutout.mjs";
 import { CHROMA_CLEANUP_RECIPE } from "../shared/chroma-cleanup.mjs";
 import { inspectProductBackground, applyProductMask } from "./product-cutout.mjs";
-import { generationAttempt, garmentTelemetry, manualTelemetry } from "./generation-telemetry.mjs";
-import { readLibrary, withLibraryLock, publicLibraryItem, saveLibraryEdit, deleteLibraryItem, migrateLibraryEdits, reorderLibrary, setLibraryAvailability, editableFields } from './wardrobe-library.mjs';
+import { generationAttempt, finishGenerationAttempt, garmentTelemetry, manualTelemetry } from "./generation-telemetry.mjs";
+import { readLibrary, withLibraryLock, publicLibraryItem, saveLibraryEdit, deleteLibraryItem, completeDeletedImportCleanup, migrateLibraryEdits, reorderLibrary, setLibraryAvailability, editableFields } from './wardrobe-library.mjs';
 import { resetOrderOnCategoryChange } from '../shared/wardrobe-order.mjs';
 import { randomUUID } from "node:crypto";
-import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile, containedFiles } from "./storage-fs.mjs";
+import { copyFile, mkdir, readFile, readdir, realpath, rm, stat, writeFile, containedFiles } from "./storage-fs.mjs";
 import { decisionsConfig, hashEvidence } from "./decisions.mjs";
 import { checkDecisionImages } from "./decision-checks.mjs";
 import { decisionUsageLog } from "./decision-usage.mjs";
@@ -338,18 +338,24 @@ export function wardrobeImportApi(options = {}) {
   async function modelReferences() {
     const references = [];
     const defaultPath = path.resolve(root, setting("WARDROBE_MODEL_REFERENCE", "data/model-reference.png"));
+    let defaultReal = null;
     try {
-      if ((await stat(defaultPath)).isFile()) references.push({ id: "default", label: "Default", path: defaultPath });
+      if ((await stat(defaultPath)).isFile()) {
+        defaultReal = await realpath(defaultPath).catch(() => defaultPath);
+        references.push({ id: "default", label: "Default", path: defaultPath });
+      }
     } catch (error) { if (error.code !== "ENOENT") throw error; }
     const entries = await readdir(dataDir, { withFileTypes: true }).catch((error) => {
       if (error.code === "ENOENT") return [];
       throw error;
     });
+    const realDataDir = await realpath(dataDir).catch(() => dataDir);
     const extras = entries.flatMap((entry) => {
       const match = entry.name.match(/^model-reference-([1-9]\d*)\.png$/);
       const number = Number(match?.[1]);
       const file = path.join(dataDir, entry.name);
-      if (!entry.isFile() || !Number.isSafeInteger(number) || number < 2 || file === defaultPath) return [];
+      const realFile = path.join(realDataDir, entry.name);
+      if (!entry.isFile() || !Number.isSafeInteger(number) || number < 2 || file === defaultPath || (defaultReal && realFile === defaultReal)) return [];
       return [{ id: `model-reference-${number}`, label: `Reference ${number}`, path: file, number }];
     }).sort((a, b) => a.number - b.number);
     return [...references, ...extras];
@@ -385,7 +391,12 @@ export function wardrobeImportApi(options = {}) {
       // The person confirmed replacing the photo they were shown. If another
       // device changed it since, keep both decisions visible rather than clobbering.
       const expected = typeof input.previousImageUrl === "string" ? input.previousImageUrl : null;
-      if ((current ? await modelReferenceImageUrl(current.id, current.path) : null) !== expected) {
+      if (current) {
+        const actual = await modelReferenceImageUrl(current.id, current.path, { requireVersion: true });
+        if (!actual || actual !== expected) {
+          throw Object.assign(new Error("This reference photo changed since you opened it. Review the current photo, then try again."), { status: 409 });
+        }
+      } else if (expected !== null) {
         throw Object.assign(new Error("This reference photo changed since you opened it. Review the current photo, then try again."), { status: 409 });
       }
       await mkdir(dataDir, { recursive: true });
@@ -613,10 +624,13 @@ export function wardrobeImportApi(options = {}) {
           failedAssetUrl = `${ASSET_ROOT}/${current.id}/${rawName}`;
           Object.assign(stage, { status: "cleaning", cleanupSourceUrl: failedAssetUrl, failedAssetUrl,
             chromaKey: null, cleanupPreviewUrl: null, cleanupDiagnostics: null });
+          current.internal ||= {};
+          current.internal.garmentTelemetryAttemptId = telemetry.id;
+          await telemetry.save();
           await saveJob(current);
-          await telemetry.finish(true);
           // Cleanup is a separate durable step. A restart can repeat this free
-          // work from saved bytes without repeating the image request.
+          // work from saved bytes without repeating the image request. Finish
+          // telemetry only after cleanup produces a reviewable cutout or fails.
           return options.serverless ? publicJob(current) : await cleanGarment(current);
         } else {
           const garmentName = current.stages.garment.assetUrl
@@ -706,20 +720,29 @@ export function wardrobeImportApi(options = {}) {
     const source = await readFile(path.join(jobsDir, job.id, path.basename(sourceUrl)));
     const work = options.outsideLease || (fn => fn());
     const native = stage.cleanupMode === NATIVE_TRANSPARENCY_RECIPE;
+    const attemptId = job.internal?.garmentTelemetryAttemptId || null;
     let cleaned;
     try {
       cleaned = await work(() => native
         ? normalizeGeneratedTransparency(source)
         : automaticChromaCleanup(source, stage.chromaKey || chooseChromaKey(job.metadata.color, job.metadata.secondaryColor)));
     } catch (error) {
-      if (!native || error.code !== "EINVALIDCUTOUT") throw error;
+      if (!native || error.code !== "EINVALIDCUTOUT") {
+        if (attemptId && !["ESTALE", "EBUSY"].includes(error.code)) {
+          await finishGenerationAttempt(dataDir, attemptId, false, error);
+        }
+        throw error;
+      }
+      if (job.internal) delete job.internal.garmentTelemetryAttemptId;
       Object.assign(stage, { status: "failed", error: error.message, updatedAt: new Date().toISOString() });
+      await finishGenerationAttempt(dataDir, attemptId, false, error);
       await saveJob(job);
       return publicJob(job);
     }
     const name = `garment-${stage.attempts}-cleanup-${randomUUID()}.png`;
     await writeFile(path.join(jobsDir, job.id, name), cleaned.bytes, { flag: "wx" });
     const previewUrl = `${ASSET_ROOT}/${job.id}/${name}`;
+    if (job.internal) delete job.internal.garmentTelemetryAttemptId;
     Object.assign(stage, native
       ? { status: "review", decision: null, source: "generated", error: null,
         assetUrl: previewUrl, cleanupPreviewUrl: null, cleanupSourceUrl: sourceUrl,
@@ -730,6 +753,7 @@ export function wardrobeImportApi(options = {}) {
         cleanupTolerance: cleaned.tolerance, cleanupRecipe: CHROMA_CLEANUP_RECIPE,
         cleanupDiagnostics: cleaned.diagnostics, cleanupAssetDiagnostics: cleaned.diagnostics, cleanupAttempts: cleaned.attempts,
         cleanupNeedsReview: !cleaned.diagnostics.clean, updatedAt: new Date().toISOString() });
+    await finishGenerationAttempt(dataDir, attemptId, true);
     await saveJob(job);
     return publicJob(job);
   }
@@ -765,6 +789,7 @@ export function wardrobeImportApi(options = {}) {
   function prepareGeneration(job, stageName) {
     const stage = job.stages[stageName];
     if (stage.status !== "failed") { stage.telemetryEpisodeId = randomUUID(); stage.telemetryAttempts = 0; }
+    if (stageName === "garment" && job.internal) delete job.internal.garmentTelemetryAttemptId;
     stage.status = "queued";
     stage.decision = null;
     stage.error = null;
@@ -834,6 +859,7 @@ export function wardrobeImportApi(options = {}) {
       || typeof task.taskId !== "string" || stage.taskId !== task.taskId
       || task.attempt !== expectedAttempt
       || task.generationId !== (job.generationId || null)) return { skipped: true };
+    if (task.stageName === "garment" && job.internal) delete job.internal.garmentTelemetryAttemptId;
     stage.status = "failed";
     stage.error = message;
     stage.updatedAt = new Date().toISOString();
@@ -976,9 +1002,15 @@ export function wardrobeImportApi(options = {}) {
         const { revision } = await body(req, 1024, true);
         const result = await deleteLibraryItem(importedFile, id, revision);
         if (result.imported) {
-          const assets = await readdir(libraryAssetDir);
-          await Promise.all(assets.filter((name) => name === `${id}-garment.png` || name === `${id}-modeled.png` || (name.startsWith(`${id}-modeled-`) && name.endsWith(".png")))
+          const assets = await readdir(libraryAssetDir).catch((error) => {
+            if (error.code === "ENOENT") return [];
+            throw error;
+          });
+          const settled = await Promise.allSettled(assets.filter((name) => name === `${id}-garment.png` || name === `${id}-modeled.png` || (name.startsWith(`${id}-modeled-`) && name.endsWith(".png")))
             .map((name) => rm(path.join(libraryAssetDir, name), { force: true })));
+          const failed = settled.find((entry) => entry.status === "rejected");
+          if (failed) throw failed.reason;
+          await completeDeletedImportCleanup(importedFile, id);
         }
         return json(res, 200, result);
       }
@@ -1063,7 +1095,10 @@ export function wardrobeImportApi(options = {}) {
         return json(res, 200, { jobs: loaded.filter(Boolean).map(publicJob), missing: ids.filter((id, index) => !loaded[index]) });
       }
       if (url.pathname === API_ROOT && req.method === "GET") {
-        const ids = await readdir(jobsDir).catch(() => []);
+        const ids = await readdir(jobsDir).catch((error) => {
+        if (error.code === "ENOENT") return [];
+        throw error;
+      });
         const loadedJobs = (await Promise.all(ids.map((id) => loadJob(id)))).filter(Boolean);
         const hiddenJobs = loadedJobs.filter((job) => job.status === "complete" || job.stages.crop?.status === "rejected" || job.stages.garment.status === "rejected" || job.stages.modeled.status === "rejected");
         if (!options.serverless) await Promise.all(hiddenJobs.map((job) => rm(path.join(jobsDir, job.id), { recursive: true, force: true })));
@@ -1392,7 +1427,10 @@ export function wardrobeImportApi(options = {}) {
       if (options.serverless) return;
       running = inFlight.get(jobsDir) || running;
       inFlight.set(jobsDir, running);
-      const ids = await readdir(jobsDir).catch(() => []);
+      const ids = await readdir(jobsDir).catch((error) => {
+        if (error.code === "ENOENT") return [];
+        throw error;
+      });
       for (const id of ids) {
         // A generation still running in this process owns its job; it finishes
         // and saves after a Vite restart. Its lock is released only after its

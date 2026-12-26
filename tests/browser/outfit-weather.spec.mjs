@@ -88,6 +88,14 @@ const test = base.extend({
         else outfit.weather = { ...body.weather, source: 'edited', updatedAt: new Date(Date.now() + state.weatherPosts.length).toISOString() };
         return route.fulfill({ json: outfit });
       }
+      const act = p.match(/^\/api\/outfits\/([^/]+)\/(favourite|wears(?:\/([^/]+)\/remove)?)$/);
+      if (act && method === 'POST') {
+        const body = route.request().postDataJSON(), outfit = state.outfits.find(item => item.id === act[1]);
+        if (act[2] === 'favourite') outfit.favourite = body.favourite;
+        else if (act[3]) outfit.wearHistory = (outfit.wearHistory || []).filter(e => e.id !== act[3]);
+        else outfit.wearHistory = [...(outfit.wearHistory || []), { id: crypto.randomUUID(), date: body.date, garmentIds: body.garmentIds || outfit.garmentIds, createdAt: '2026-10-22T12:00:00Z' }];
+        return route.fulfill({ json: outfit });
+      }
       health.errors.push(`Unexpected API ${method} ${p}`);
       return route.fulfill({ status: 500, json: {} });
     });
@@ -311,4 +319,98 @@ test('add weather details by hand, estimate the rest in batches and recover from
   await backfill.getByRole('button', { name: 'Close' }).click();
   await expect(shortlist(page).getByText('have no weather details', { exact: false })).toHaveCount(0);
   await expect(choices(page).first()).toContainText('Good for the weather');
+});
+
+test('03-02: delayed weather edit, clear and estimate responses interleaved with wear and favourite preserve both fields and Undo', async ({ page, wardrobe }) => {
+  wardrobe.hasApiKey = true;
+  await page.reload();
+  const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+
+  await page.getByRole('button', { name: 'View Plain Tuesday', exact: true }).click();
+  const details = page.getByRole('dialog', { name: 'Plain Tuesday', exact: true });
+  const section = details.getByRole('region', { name: 'Weather suitability' });
+
+  // 1. Delayed weather estimate arrives AFTER Wore this today: both weather and wear+Undo survive.
+  const estStarted = deferred(), releaseEst = deferred();
+  await page.route('**/api/outfits/weather/estimate', async route => {
+    const outfit = wardrobe.outfits.find(o => o.id === 'plain-look');
+    const staleSnapshot = structuredClone({ ...outfit, weather: { ...weather(8, 18, 'light', 'Estimated.'), source: 'estimated' } });
+    outfit.weather = staleSnapshot.weather;
+    estStarted.resolve();
+    await releaseEst.promise;
+    return route.fulfill({ json: { outfits: [staleSnapshot], skipped: [] } });
+  }, { times: 1 });
+  await section.getByRole('button', { name: 'Estimate weather details', exact: true }).click();
+  await estStarted.promise;
+  await details.getByRole('button', { name: 'Wore this today', exact: true }).click();
+  await expect(details.getByRole('button', { name: 'Worn today', exact: true })).toBeDisabled();
+  await expect(details.getByRole('button', { name: 'Undo', exact: true })).toBeVisible();
+  releaseEst.resolve();
+  await expect(section.getByText('8°–18°', { exact: true })).toBeVisible();
+  await expect(details.getByText('2 wears logged', { exact: false })).toBeVisible();
+  await expect(details.getByRole('button', { name: 'Undo', exact: true })).toBeVisible();
+
+  // 2. Delayed manual weather edit arrives AFTER Favourite toggle: both survive.
+  await section.getByRole('button', { name: 'Edit weather details', exact: true }).click();
+  await section.getByRole('spinbutton', { name: 'Coolest (°C)' }).fill('5');
+  await section.getByRole('spinbutton', { name: 'Warmest (°C)' }).fill('15');
+  const editStarted = deferred(), releaseEdit = deferred();
+  await page.route('**/api/outfits/plain-look/weather', async route => {
+    const body = route.request().postDataJSON();
+    const outfit = wardrobe.outfits.find(o => o.id === 'plain-look');
+    const updatedWeather = { ...body.weather, source: 'edited', updatedAt: '2026-10-22T12:10:00.000Z' };
+    const staleSnapshot = structuredClone({ ...outfit, weather: updatedWeather });
+    outfit.weather = updatedWeather;
+    editStarted.resolve();
+    await releaseEdit.promise;
+    return route.fulfill({ json: staleSnapshot });
+  }, { times: 1 });
+  await section.getByRole('button', { name: 'Save weather details', exact: true }).click();
+  await editStarted.promise;
+  await details.getByRole('button', { name: /Add Plain Tuesday to favourites/ }).click();
+  await expect(details.getByRole('button', { name: /Remove Plain Tuesday from favourites/ })).toHaveAttribute('aria-pressed', 'true');
+  releaseEdit.resolve();
+  await expect(section.getByText('5°–15°', { exact: true })).toBeVisible();
+  await expect(details.getByRole('button', { name: /Remove Plain Tuesday from favourites/ })).toHaveAttribute('aria-pressed', 'true');
+
+  // 3. Delayed weather clear arrives AFTER Undo (wear removal): weather is removed AND wear removal stays.
+  await details.getByRole('button', { name: /Remove Plain Tuesday from favourites/ }).click();
+  const clearStarted = deferred(), releaseClear = deferred();
+  await page.route('**/api/outfits/plain-look/weather', async route => {
+    const outfit = wardrobe.outfits.find(o => o.id === 'plain-look');
+    const staleSnapshot = structuredClone(outfit);
+    delete staleSnapshot.weather;
+    delete outfit.weather;
+    clearStarted.resolve();
+    await releaseClear.promise;
+    return route.fulfill({ json: staleSnapshot });
+  }, { times: 1 });
+  await section.getByRole('button', { name: 'Remove', exact: true }).click();
+  await clearStarted.promise;
+  await details.getByRole('button', { name: /Add Plain Tuesday to favourites/ }).click();
+  await expect(details.getByRole('button', { name: /Remove Plain Tuesday from favourites/ })).toHaveAttribute('aria-pressed', 'true');
+  releaseClear.resolve();
+  await expect(section.getByText('No weather details yet.', { exact: false })).toBeVisible();
+  await expect(details.getByRole('button', { name: /Remove Plain Tuesday from favourites/ })).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('03-03 / 23-15: unreadable or incomplete 200 on weather save keeps editor open, reports failure and refreshes', async ({ page, wardrobe }) => {
+  expect(wardrobe.outfits.length).toBeGreaterThan(0);
+  await page.getByRole('button', { name: 'View Plain Tuesday', exact: true }).click();
+  const details = page.getByRole('dialog', { name: 'Plain Tuesday', exact: true });
+  const section = details.getByRole('region', { name: 'Weather suitability' });
+  await section.getByRole('button', { name: 'Add them yourself', exact: true }).click();
+
+  for (const badReply of [
+    { status: 200, contentType: 'text/html', body: '<html>Login</html>' },
+    { status: 200, contentType: 'application/json', body: '{"id":' },
+    { status: 200, contentType: 'application/json', body: '{}' },
+  ]) {
+    await page.route('**/api/outfits/plain-look/weather', route => route.fulfill(badReply), { times: 1 });
+    const refreshed = page.waitForResponse(r => new URL(r.url()).pathname === '/api/outfits' && r.request().method() === 'GET');
+    await section.getByRole('button', { name: 'Save weather details', exact: true }).click();
+    await refreshed;
+    await expect(section.getByRole('alert')).toContainText(/could not be read|incomplete/);
+    await expect(section.getByRole('button', { name: 'Save weather details', exact: true })).toBeVisible();
+  }
 });

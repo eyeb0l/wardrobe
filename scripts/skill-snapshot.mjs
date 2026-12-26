@@ -8,6 +8,28 @@ import { readManifest } from './outfit-storage.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
+async function hasEntries(store, directory) {
+  try { return (await store.readdir(directory)).length > 0; }
+  catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+}
+
+async function readLibraryState(store, libraryPath, dataDir, target) {
+  try {
+    const bytes = Buffer.from(await store.readFile(libraryPath));
+    const records = JSON.parse(bytes.toString('utf8'));
+    if (!Array.isArray(records)) throw new Error('The saved library must be an array.');
+    return { missing: false, bytes, records };
+  } catch (error) {
+    if (error.code === 'ENOENT' && target === 'local') {
+      if (await hasEntries(store, path.join(dataDir, 'imported'))) {
+        throw new Error('The wardrobe library manifest is missing, but imported files still exist.');
+      }
+      return { missing: true, bytes: null, records: [] };
+    }
+    throw error;
+  }
+}
+
 // A task snapshot, not a backup: owned cutouts, reference originals and saved
 // outfit metadata only. Jobs, credentials and generated display copies stay out.
 export async function snapshotForSkill({ target, dataDir, store, reference, out, reuse }) {
@@ -15,7 +37,8 @@ export async function snapshotForSkill({ target, dataDir, store, reference, out,
   const output = path.resolve(out);
   const parent = await local.realpath(path.dirname(output));
   const resolvedOutput = path.join(parent, path.basename(output));
-  const sourceRoot = target === 'local' ? await local.realpath(dataDir) : dataDir;
+  const resolvedDataDir = target === 'local' ? path.resolve(dataDir) : dataDir;
+  const sourceRoot = target === 'local' ? await local.realpath(resolvedDataDir) : dataDir;
   if (resolvedOutput === sourceRoot || resolvedOutput.startsWith(sourceRoot + path.sep)) throw new Error('Keep task snapshots outside the live data directory.');
   let reuseRoot;
   const reusable = new Map();
@@ -29,37 +52,55 @@ export async function snapshotForSkill({ target, dataDir, store, reference, out,
     }
   }
   // Read and validate the authoritative metadata before creating the output.
-  const libraryPath = path.join(dataDir, 'library.json');
-  const libraryBytes = await store.readFile(libraryPath);
-  const records = JSON.parse(libraryBytes);
-  if (!Array.isArray(records)) throw new Error('The saved library must be an array.');
-  const library = records.filter(item => !item.hidden);
-  const outfits = await withStorage(store, () => readManifest(dataDir));
+  const libraryPath = path.join(resolvedDataDir, 'library.json');
+  const initialLibrary = await readLibraryState(store, libraryPath, resolvedDataDir, target);
+  const library = initialLibrary.records.filter(item => !item.hidden);
+  const outfits = await withStorage(store, () => readManifest(resolvedDataDir));
+  if (initialLibrary.missing && outfits.outfits.length > 0) {
+    throw new Error('The wardrobe library manifest is missing, but saved outfits still exist.');
+  }
   const files = new Map();
   for (const item of library) {
     const filename = typeof item.image === 'string' && item.image.match(/^\/api\/import\/library\/([\w.-]+\.(?:png|jpe?g|webp))$/i)?.[1];
     if (!filename) throw new Error(`Unsupported image path for wardrobe item ${item.id}; inspect the live record instead of guessing a local path.`);
-    files.set(`imported/${filename}`, path.join(dataDir, 'imported', filename));
+    files.set(`imported/${filename}`, path.join(resolvedDataDir, 'imported', filename));
   }
   const references = [];
-  const defaultReference = reference || path.join(dataDir, 'model-reference.png');
-  try { await store.stat(defaultReference); references.push({ id: 'default', file: 'model-reference.png', source: defaultReference }); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; }
-  for (const name of await store.readdir(dataDir)) {
-    const match = name.match(/^model-reference-([1-9]\d*)\.png$/);
-    if (match && Number(match[1]) >= 2) references.push({ id: `model-reference-${match[1]}`, file: name, source: path.join(dataDir, name) });
-  }
+  const defaultReference = reference
+    ? (target === 'local' ? path.resolve(reference) : reference)
+    : path.join(resolvedDataDir, 'model-reference.png');
+  try {
+    if ((await store.stat(defaultReference)).isFile()) {
+      references.push({ id: 'default', file: 'model-reference.png', source: defaultReference });
+    }
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const entries = await store.readdir(resolvedDataDir, { withFileTypes: true }).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  const extras = entries.flatMap(entry => {
+    const match = entry.name.match(/^model-reference-([1-9]\d*)\.png$/);
+    const number = Number(match?.[1]);
+    const file = path.join(resolvedDataDir, entry.name);
+    if (!entry.isFile() || !Number.isSafeInteger(number) || number < 2 || file === defaultReference) return [];
+    return [{ id: `model-reference-${number}`, file: entry.name, source: file, number }];
+  }).sort((a, b) => a.number - b.number);
+  references.push(...extras);
   for (const ref of references) files.set(ref.file, ref.source);
   await local.mkdir(resolvedOutput, { mode: 0o700 }); // Existing output is never overwritten.
   await local.mkdir(path.join(resolvedOutput, 'imported'), { mode: 0o700 });
   const fingerprints = [];
   let reusedImages = 0;
   for (const [name, source] of files) {
-    if (target === 'local' && name.startsWith('imported/')) {
+    if (target === 'local' && (name.startsWith('imported/') || /^model-reference-[1-9]\d*\.png$/.test(name))) {
       const real = await local.realpath(source);
       if (!real.startsWith(sourceRoot + path.sep)) throw new Error(`Wardrobe image escapes its data directory: ${name}`);
+      if (/^model-reference-[1-9]\d*\.png$/.test(name) && !(await local.lstat(source)).isFile()) {
+        throw new Error(`Wardrobe image must be a regular file: ${name}`);
+      }
     }
     const before = await store.stat(source);
+    if (!before.isFile()) throw new Error(`Wardrobe image must be a regular file: ${name}`);
     const identity = await store.imageIdentity?.(source);
     let bytes;
     const previous = reusable.get(name);
@@ -78,16 +119,25 @@ export async function snapshotForSkill({ target, dataDir, store, reference, out,
     if (bytes) reusedImages++;
     else bytes = await store.readFile(source);
     const after = await store.stat(source);
-    if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || bytes.length !== after.size
+    if (!after.isFile() || before.size !== after.size || before.mtimeMs !== after.mtimeMs || bytes.length !== after.size
       || identity !== await store.imageIdentity?.(source)) throw new Error('Wardrobe changed during snapshot; retry into a fresh directory.');
     await local.writeFile(path.join(resolvedOutput, name), bytes, { flag: 'wx', mode: 0o600 });
     fingerprints.push({ name, source, size: after.size, mtimeMs: after.mtimeMs, sha256: hash(bytes), identity });
   }
   // Recheck metadata and versions without taking or modifying the writer lease.
-  if (!Buffer.from(libraryBytes).equals(Buffer.from(await store.readFile(libraryPath))) || JSON.stringify(outfits) !== JSON.stringify(await withStorage(store, () => readManifest(dataDir)))) throw new Error('Wardrobe metadata changed during snapshot; retry into a fresh directory.');
+  let currentLibrary;
+  try { currentLibrary = await readLibraryState(store, libraryPath, resolvedDataDir, target); }
+  catch (error) {
+    if (initialLibrary.missing) throw new Error('Wardrobe metadata changed during snapshot; retry into a fresh directory.');
+    throw error;
+  }
+  const libraryUnchanged = initialLibrary.missing
+    ? currentLibrary.missing
+    : !currentLibrary.missing && initialLibrary.bytes.equals(currentLibrary.bytes);
+  if (!libraryUnchanged || JSON.stringify(outfits) !== JSON.stringify(await withStorage(store, () => readManifest(resolvedDataDir)))) throw new Error('Wardrobe metadata changed during snapshot; retry into a fresh directory.');
   for (const file of fingerprints) {
     const current = await store.stat(file.source);
-    if (current.size !== file.size || current.mtimeMs !== file.mtimeMs || file.identity !== await store.imageIdentity?.(file.source)) throw new Error('Wardrobe image changed during snapshot; retry into a fresh directory.');
+    if (!current.isFile() || current.size !== file.size || current.mtimeMs !== file.mtimeMs || file.identity !== await store.imageIdentity?.(file.source)) throw new Error('Wardrobe image changed during snapshot; retry into a fresh directory.');
   }
   await local.writeFile(path.join(resolvedOutput, 'library.json'), JSON.stringify(library, null, 2), { flag: 'wx', mode: 0o600 });
   await local.writeFile(path.join(resolvedOutput, 'outfits.json'), JSON.stringify(outfits, null, 2), { flag: 'wx', mode: 0o600 });

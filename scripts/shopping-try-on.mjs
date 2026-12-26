@@ -45,14 +45,28 @@ export async function generateTryOn({ setting, fetch: fetchImpl = fetch, baseUrl
 
   await beforePaidCall?.("image");
   const timeout = AbortSignal.timeout(timeoutMs);
-  let response, result;
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  let response, result, onAbort;
   try {
-    response = await fetchImpl(`${baseUrl.replace(/\/+$/, "")}/images/edits`, { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: form, signal: AbortSignal.any([signal, timeout]) });
-    result = await response.json().catch(() => ({}));
+    response = await fetchImpl(`${baseUrl.replace(/\/+$/, "")}/images/edits`, { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: form, signal: combined });
+    const aborted = new Promise((_, reject) => {
+      onAbort = () => reject(combined.reason || new Error("Request aborted"));
+      if (combined.aborted) onAbort();
+      else combined.addEventListener("abort", onAbort, { once: true });
+    });
+    const body = response.json().then(
+      (value) => ({ ok: true, value }),
+      (error) => ({ ok: false, error }),
+    );
+    const parsed = await Promise.race([body, aborted]);
+    if (signal?.aborted || timeout.aborted || combined.aborted) throw new Error("Request aborted");
+    result = parsed.ok ? parsed.value : {};
   } catch {
-    if (signal.aborted) throw fail("This preview was cancelled.", 499);
+    if (signal?.aborted) throw fail("This preview was cancelled.", 499);
     if (timeout.aborted) throw fail("The preview timed out. Check API usage before trying again; a retry starts a new request.", 504);
     throw fail("Could not reach the image API. Check the API base URL and connection.", 502);
+  } finally {
+    if (onAbort) combined.removeEventListener("abort", onAbort);
   }
   if (!response.ok) throw fail(`The image API returned HTTP ${response.status}. ${providerAdvice(response.status, result)}`, 502);
   const encoded = result.data?.[0]?.b64_json;

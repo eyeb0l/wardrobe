@@ -193,3 +193,29 @@ test("weather details can be edited, cleared and are protected from stale edits"
   await h.restart();
   assert.equal((await h.request("GET", API)).outfits.find((outfit) => outfit.id === "original-2").weather.minTempC, 10);
 });
+
+test("weather estimates skip only looks whose same-ID garment metadata or details changed during provider work", async (t) => {
+  const h = await harness(t);
+  let release, entered;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const started = new Promise((resolve) => { entered = resolve; });
+  h.setAnalysis(async () => {
+    entered();
+    await gate;
+    return respond({ outfits: [{ id: "original-1", weather: mild }, { id: "original-5", weather: mild }] });
+  });
+  const running = h.request("POST", `${API}/weather/estimate`, { outfitIds: ["original-1", "original-5"] });
+  await started;
+  // Same-ID library edit to top-1 (used by original-1; original-5 uses top-2 + bottom-1).
+  const libraryFile = path.join(h.dataDir, "library.json");
+  const library = JSON.parse(await readFile(libraryFile, "utf8"));
+  const edited = library.map((item) => item.id === "top-1" ? { ...item, name: "Heavy wool jumper", tags: ["heavy", "wool"] } : item);
+  await writeFile(libraryFile, JSON.stringify(edited));
+  release();
+  const result = await running;
+  assert.deepEqual(result.outfits.map((outfit) => outfit.id), ["original-5"]);
+  assert.deepEqual(result.skipped, ["original-1"]);
+  const collection = (await h.request("GET", API)).outfits;
+  assert.equal(collection.find((outfit) => outfit.id === "original-1").weather, undefined);
+  assert.equal(collection.find((outfit) => outfit.id === "original-5").weather.minTempC, mild.minTempC);
+});

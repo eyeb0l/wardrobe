@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
@@ -20,7 +21,7 @@ test("configuration uses current model precedence, custom data root and numbered
   assert.equal(config.availableCombinations, 18);
   assert.equal(config.maxCount, 12);
   assert.deepEqual(config.modelReferences.map((item) => item.id), ["default", "model-reference-2"]);
-  assert.match(config.modelReferences[1].imageUrl, /^\/api\/import\/model-references\/model-reference-2\?v=[a-z0-9]+-[a-z0-9]+$/);
+  assert.match(config.modelReferences[1].imageUrl, /^\/api\/import\/model-references\/model-reference-2\?v=[a-f0-9]{20}$/);
   assert.ok(!JSON.stringify(config).includes("outfit-test-key"));
   await rm(path.join(h.root, "identity.png"));
   const secondOnly = await h.request("GET", `${API}/config`);
@@ -739,4 +740,156 @@ test("an uploaded photo can be marked, but uploading discards marks for the phot
   assert.equal(edit.images[0].name, "marked-photo.png");
   const sent = await sharp(Buffer.from(await edit.form.get("markup").arrayBuffer())).metadata();
   assert.deepEqual([sent.width, sent.height], [1024, 1024], "marks are scaled to the uploaded photo");
+});
+
+test("collection retry enforces pair reservations just like individual retry while keeping eligible looks retryable", async (t) => {
+  let editCalls = 0;
+  const h = await harness(t, {
+    analysis: [plan(1, ["top-3", "bottom-1"]), plan(2, ["top-4", "bottom-2"])],
+    edit: () => {
+      editCalls++;
+      return Response.json({ error: { message: "Temporary error" } }, { status: 503 });
+    },
+  });
+  const job = await h.settled((await h.create(2)).id);
+  assert.equal(job.status, "failed");
+  assert.equal(editCalls, 2);
+
+  // Save a deliberate variation claiming top-3 + bottom-1 while outfit 1 is failed.
+  await h.request("POST", `${API}/original-1/variations`, {
+    requestId: "11111111-1111-4111-8111-111111111111",
+    name: "Variation claiming top-3 + bottom-1",
+    expectedGarmentIds: h.originals[0].garmentIds,
+    expectedImage: h.originals[0].image,
+    replacedGarmentId: "top-1",
+    replacementGarmentId: "top-3",
+  });
+
+  h.setEdit(undefined);
+  const callsBefore = h.requests.filter((item) => item.kind === "edit").length;
+  // Both individual retry and batch collection retry must reject with 409 without spending.
+  await h.action(job, job.outfits[0], "retry", {}, 409);
+  await h.request("POST", `${API}/jobs/${job.id}/retry`, {}, 409);
+  assert.equal(h.requests.filter((item) => item.kind === "edit").length, callsBefore);
+  assert.equal((await h.request("GET", `${API}/jobs/${job.id}`)).outfits[0].status, "failed");
+
+  // The still-eligible failed look remains individually retryable.
+  await h.action(job, job.outfits[1], "retry", {}, 202);
+  const settled = await h.settled(job.id);
+  assert.equal(settled.outfits[1].status, "review");
+  assert.equal(settled.outfits[0].status, "failed");
+});
+
+test("manual upload after rejecting a generated success starts a separate episode, unlike upload after refusal", async (t) => {
+  const h = await harness(t, { analysis: [plan(1, ["top-3", "bottom-1"]), plan(2, ["top-4", "bottom-2"])] });
+  const uploadData = `data:image/png;base64,${(await h.image("#776655", 1024, 1024)).toString("base64")}`;
+
+  // First outfit succeeds -> reject -> restart -> upload -> approve.
+  let callIndex = 0;
+  h.setEdit(() => {
+    callIndex++;
+    if (callIndex === 2) return Response.json({ error: { code: "moderation_blocked", message: "Refused" } }, { status: 400 });
+    return Response.json({ data: [{ b64_json: h.output.toString("base64") }] });
+  });
+  const job = await h.settled((await h.create(2)).id);
+  const [succeeded, refused] = job.outfits;
+  assert.equal(succeeded.status, "review");
+  assert.equal(refused.status, "failed");
+
+  await h.action(job, succeeded, "reject");
+  await h.action(job, refused, "reject");
+  await h.restart();
+
+  const refreshed = await h.request("GET", `${API}/jobs/${job.id}`);
+  await h.action(refreshed, refreshed.outfits[0], "upload", { imageDataUrl: uploadData });
+  await h.action(refreshed, refreshed.outfits[0], "approve");
+  await h.action(refreshed, refreshed.outfits[1], "upload", { imageDataUrl: uploadData });
+  await h.action(refreshed, refreshed.outfits[1], "approve");
+
+  const records = await readTelemetry(h.dataDir);
+  const attempts = records.filter((r) => r.kind === "attempt");
+  const manuals = records.filter((r) => r.kind === "manual");
+  const successAttempt = attempts.find((r) => r.outfitId === succeeded.id);
+  const refusalAttempt = attempts.find((r) => r.outfitId === refused.id);
+  const successManuals = manuals.filter((r) => r.outfitId === succeeded.id);
+  const refusalManuals = manuals.filter((r) => r.outfitId === refused.id);
+
+  assert.equal(successManuals.length, 2);
+  assert.ok(successManuals.every((r) => r.episodeId !== successAttempt.episodeId), "upload after rejected success uses a new manual episode");
+  assert.equal(new Set(successManuals.map((r) => r.episodeId)).size, 1);
+
+  assert.equal(refusalManuals.length, 2);
+  assert.ok(refusalManuals.every((r) => r.episodeId === refusalAttempt.episodeId), "upload after rejected refusal stays in the refusal episode");
+
+  const summary = summarizeTelemetry(records);
+  assert.equal(summary.overall.manualAfterRefusalEpisodes, 1);
+  assert.equal(summary.overall.manualFallbackUsage.numerator, 1);
+  assert.equal(summary.overall.manualFallbackUsage.denominator, 1);
+});
+
+test("symlinked data root with a numbered default excludes the duplicate across import, outfits and shopping", async (t) => {
+  const { wardrobeImportApi } = await import("./import-job-api.mjs");
+  const { wardrobeOutfitApi } = await import("./outfit-api.mjs");
+  const { wardrobeShoppingApi } = await import("./shopping-api.mjs");
+  const { Readable } = await import("node:stream");
+
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "wardrobe-symlink-refs-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const realData = path.join(root, "real-data");
+  const aliasData = path.join(root, "alias-data");
+  await mkdir(path.join(realData, "imported"), { recursive: true });
+  const png = await sharp({ create: { width: 80, height: 100, channels: 3, background: "#8899aa" } }).png().toBuffer();
+  await writeFile(path.join(realData, "model-reference-2.png"), png);
+  await writeFile(path.join(realData, "model-reference-3.png"), png);
+  await writeFile(path.join(realData, "library.json"), "[]");
+  await symlink(realData, aliasData);
+
+  const env = {
+    OPENAI_API_KEY: "test-key",
+    WARDROBE_DATA_DIR: "alias-data",
+    WARDROBE_MODEL_REFERENCE: "alias-data/model-reference-2.png",
+  };
+  const callPlugin = async (plugin, method, url, expectedStatus = 200) => {
+    let handler;
+    plugin.configureServer({ middlewares: { use(fn) { handler = fn; } } });
+    const req = Readable.from([]);
+    Object.assign(req, { method, url, headers: { host: "localhost:5173" } });
+    let body;
+    const res = { statusCode: 200, setHeader() {}, end(value) { body = Buffer.isBuffer(value) ? value : JSON.parse(value); } };
+    await handler(req, res, () => assert.fail("Unexpected fallthrough"));
+    assert.equal(res.statusCode, expectedStatus, `${method} ${url}: ${JSON.stringify(body)}`);
+    return body;
+  };
+
+  const importPlugin = wardrobeImportApi({ env });
+  const outfitPlugin = wardrobeOutfitApi({ env });
+  const shoppingPlugin = wardrobeShoppingApi({ env });
+  await Promise.all([importPlugin, outfitPlugin, shoppingPlugin].map((p) => p.configResolved({ root })));
+  t.after(() => Promise.all([outfitPlugin.closeBundle?.(), shoppingPlugin.closeBundle?.()]));
+
+  const [importCfg, outfitCfg, shoppingCfg] = await Promise.all([
+    callPlugin(importPlugin, "GET", "/api/import/config"),
+    callPlugin(outfitPlugin, "GET", "/api/outfits/config"),
+    callPlugin(shoppingPlugin, "GET", "/api/shopping/config"),
+  ]);
+  for (const cfg of [importCfg, outfitCfg, shoppingCfg]) {
+    assert.deepEqual(cfg.modelReferences.map((r) => r.id), ["default", "model-reference-3"]);
+  }
+  await callPlugin(importPlugin, "GET", "/api/import/model-references/default", 200);
+  await callPlugin(importPlugin, "GET", "/api/import/model-references/model-reference-3", 200);
+  await callPlugin(importPlugin, "GET", "/api/import/model-references/model-reference-2", 400);
+
+  // External default outside dataDir keeps all numbered references.
+  const externalPath = path.join(root, "external-default.png");
+  await writeFile(externalPath, png);
+  const extEnv = { ...env, WARDROBE_MODEL_REFERENCE: "external-default.png" };
+  const extImport = wardrobeImportApi({ env: extEnv });
+  const extOutfit = wardrobeOutfitApi({ env: extEnv });
+  const extShopping = wardrobeShoppingApi({ env: extEnv });
+  await Promise.all([extImport, extOutfit, extShopping].map((p) => p.configResolved({ root })));
+  t.after(() => Promise.all([extOutfit.closeBundle?.(), extShopping.closeBundle?.()]));
+  for (const [plugin, url] of [[extImport, "/api/import/config"], [extOutfit, "/api/outfits/config"], [extShopping, "/api/shopping/config"]]) {
+    const cfg = await callPlugin(plugin, "GET", url);
+    assert.deepEqual(cfg.modelReferences.map((r) => r.id), ["default", "model-reference-2", "model-reference-3"]);
+  }
 });

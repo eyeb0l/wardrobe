@@ -125,7 +125,7 @@ async function harness(t, { env = {}, timeoutMs, response, imageResponse, before
 test("configuration includes all categories and only public setup details", async (t) => {
   const h = await harness(t);
   const config = await h.request("GET", `${API}/config`);
-  const versioned = (id) => new RegExp(`^/api/import/model-references/${id}\\?v=[a-z0-9]+-[a-z0-9]+$`);
+  const versioned = (id) => new RegExp(`^/api/import/model-references/${id}\\?v=[a-f0-9]{20}$`);
   assert.match(config.modelReferences[0].imageUrl, versioned("default"));
   assert.match(config.modelReferences[1].imageUrl, versioned("model-reference-2"));
   assert.deepEqual({ ...config, modelReferences: config.modelReferences.map(({ imageUrl, ...reference }) => reference) }, { ready: true, hasApiKey: true, hasModelReference: true, wardrobeCount: 14,

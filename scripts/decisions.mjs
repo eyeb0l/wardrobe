@@ -111,11 +111,30 @@ async function runDecision({ input, questions, namespace, version = 1, env = pro
   for (const [id, entry] of cache) if (entry.expires <= Date.now()) cache.delete(id);
   if (cacheMode === "default" && cache.has(key)) return reuse(cache.get(key).value, "cache");
   if (cacheMode === "default" && pending.has(key)) {
-    record.attemptId = pending.get(key).attemptId;
-    // A duplicate releases its writer lease while the first request completes.
     const shared = pending.get(key);
-    try { return await reuse(await outsideLease(() => shared), "shared"); }
-    catch (error) { Object.assign(record, { source: "shared", outcome: "failed", failure: "shared-request-failed", usage: emptyDecisionUsage() }); finished(); await log(); throw error; }
+    record.attemptId = shared.attemptId;
+    let timedOut = false;
+    // A duplicate releases its writer lease while the first request completes,
+    // while still honoring its own timeout budget without aborting the leader.
+    try {
+      const value = await outsideLease(() => new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          timedOut = true;
+          reject(fail("The image check took too long. Please try again.", 504));
+        }, Math.max(1, timeoutMs));
+        timer.unref?.();
+        shared.then(
+          (result) => { clearTimeout(timer); resolve(result); },
+          (error) => { clearTimeout(timer); reject(error); },
+        );
+      }));
+      return await reuse(value, "shared");
+    } catch (error) {
+      Object.assign(record, { source: "shared", outcome: "failed", failure: timedOut ? "timeout" : "shared-request-failed", usage: emptyDecisionUsage() });
+      finished();
+      await log();
+      throw error;
+    }
   }
   const pendingKey = cacheMode === "bypass" ? id : key;
   const work = (async () => {
