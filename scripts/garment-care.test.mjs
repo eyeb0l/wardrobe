@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -49,19 +49,20 @@ test("care saves with the item, clears fully and leaves untouched revisions unch
   assert.equal("care" in JSON.parse(await readFile(file, "utf8"))[0], false);
 });
 
-async function scanHarness(t, { env = {}, reply } = {}) {
+async function scanHarness(t, { env = {}, reply, outsideLease } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "wardrobe-care-scan-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const requests = [];
   const paid = [];
   const plugin = wardrobeImportApi({
+    outsideLease,
     beforePaidCall: async kind => { paid.push(kind); },
     fetch: async (url, options) => {
       assert.equal(url, "https://wardrobe-test.invalid/responses");
       assert.equal(options.headers.Authorization, "Bearer test-key");
       const request = JSON.parse(options.body);
       requests.push(request);
-      return reply ? reply(request) : Response.json({ output_text: JSON.stringify({ readable: true, wash: "machine-40-gentle", bleach: "no", tumble: "no", dry: "flat", iron: "low", professional: null, notes: "Wash inside out" }) });
+      return reply?.(request) ?? Response.json({ output_text: JSON.stringify({ readable: true, wash: "machine-40-gentle", bleach: "no", tumble: "no", dry: "flat", iron: "low", professional: null, notes: "Wash inside out" }) });
     },
     env: { OPENAI_API_KEY: "test-key", OPENAI_API_BASE_URL: "https://wardrobe-test.invalid", WARDROBE_DATA_DIR: path.join(root, "data"), WARDROBE_MODEL_REFERENCE: "missing.png", ...env },
   });
@@ -76,17 +77,24 @@ async function scanHarness(t, { env = {}, reply } = {}) {
     await handler(req, res, () => assert.fail("Unexpected fallthrough"));
     return { status: res.statusCode, body: result };
   };
-  return { request, requests, paid };
+  return { root, request, requests, paid };
 }
 
 const labelPhoto = async () => `data:image/jpeg;base64,${(await sharp({ create: { width: 320, height: 200, channels: 3, background: "#f4f1ea" } })
   .withMetadata({ exif: { IFD0: { ImageDescription: "private" } } }).jpeg().toBuffer()).toString("base64")}`;
 
 test("scanning a care label returns reviewed care fields without storing the photo", async (t) => {
+  // An exported model override must not change the default this test pins.
+  const previous = process.env.OPENAI_VISION_MODEL;
+  delete process.env.OPENAI_VISION_MODEL;
+  t.after(() => { if (previous !== undefined) process.env.OPENAI_VISION_MODEL = previous; });
   const h = await scanHarness(t);
+  const files = async () => (await readdir(h.root, { recursive: true })).sort();
+  const before = await files();
   const { status, body } = await h.request({ imageDataUrl: await labelPhoto() });
   assert.equal(status, 200, JSON.stringify(body));
   assert.deepEqual(body, { care: { wash: "machine-40-gentle", bleach: "no", tumble: "no", dry: "flat", iron: "low", notes: "Wash inside out" } });
+  assert.deepEqual(await files(), before, "the label photo is not kept");
   assert.deepEqual(h.paid, ["text"]);
   const [request] = h.requests;
   assert.equal(request.model, "gpt-6-luna");
@@ -116,7 +124,9 @@ test("care label scans explain missing setup, unreadable labels and bad uploads"
   assert.match(unreadable.body.error, /closer, sharper photo/);
 
   const invalid = await scanHarness(t, { reply: () => Response.json({ output_text: JSON.stringify({ readable: true, wash: "boil", bleach: null, tumble: null, dry: null, iron: null, professional: null, notes: "" }) }) });
-  assert.equal((await invalid.request({ imageDataUrl: await labelPhoto() })).status, 502);
+  const rejected = await invalid.request({ imageDataUrl: await labelPhoto() });
+  assert.equal(rejected.status, 502);
+  assert.match(rejected.body.error, /invalid result/);
 
   const limited = await scanHarness(t, { reply: () => Response.json({ error: {} }, { status: 429 }) });
   const quota = await limited.request({ imageDataUrl: await labelPhoto() });
@@ -131,11 +141,20 @@ test("care label scans explain missing setup, unreadable labels and bad uploads"
   assert.equal(leaseFreeRequests("/api/import/care-label/scan"), false);
 });
 
-test("hosted care label scans release the writer lease during the provider call", async () => {
-  const calls = [];
-  const store = { withoutLease: async (callback, validate) => { calls.push(typeof validate); return callback(); } };
-  assert.equal(await outsideRequestLease(store, "/api/import/care-label/scan", async () => "read"), "read");
-  assert.deepEqual(calls, ["function"]);
+test("hosted care label scans release the writer lease during the provider call", async (t) => {
+  const events = [];
+  const store = { withoutLease: async (callback, validate) => {
+    assert.equal(typeof validate, "function");
+    events.push("released");
+    try { return await callback(); } finally { events.push("reacquired"); }
+  } };
+  const h = await scanHarness(t, {
+    outsideLease: (callback, validate) => outsideRequestLease(store, "/api/import/care-label/scan", callback, validate),
+    reply: () => { events.push("provider call"); },
+  });
+  const { status, body } = await h.request({ imageDataUrl: await labelPhoto() });
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.deepEqual(events, ["released", "provider call", "reacquired"]);
 });
 
 test("care label scan accepts a 2 MiB JPEG and rejects one byte over with 413 before charging", async (t) => {

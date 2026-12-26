@@ -113,7 +113,7 @@ test('malformed manifests and legacy edits fail without replacing stored data',a
 test('category ordering persists across clients and preserves metadata, hidden items and other categories', async t => {
   const h = await fixture(t);
   const file = path.join(h.data, 'library.json');
-  const extra = { ...h.originals[0], id: 'outside-3', name: 'Third' };
+  const extra = { ...h.originals[0], id: 'outside-3', name: 'Third', availability: 'laundry' };
   const hidden = { ...h.originals[0], id: 'hidden', hidden: true };
   await writeFile(file, JSON.stringify([...h.originals, extra, hidden]));
   const initial = (await h.request()).body;
@@ -121,6 +121,7 @@ test('category ordering persists across clients and preserves metadata, hidden i
   assert.equal((await h.request('POST', '/api/import/wardrobe/reorder', payload)).status, 200);
   const fresh = (await (await h.connect())()).body;
   assert.deepEqual([...fresh].sort(compareWardrobeItems).map(item => item.id), ['outside-3', 'outside-1', 'outside-2']);
+  assert.equal(fresh.find(item => item.id === 'outside-3').availability, 'laundry');
   const disk = JSON.parse(await readFile(file, 'utf8'));
   assert.deepEqual(disk[1], h.originals[1]);
   assert.deepEqual(disk[3], hidden);
@@ -137,15 +138,15 @@ test('reorder rejects cross-category, duplicate, missing and stale orders withou
   const file = path.join(h.data, 'library.json');
   await writeFile(file, JSON.stringify([...h.originals, { ...h.originals[0], id: 'outside-3' }]));
   const payload = { part: 'upperbody', expectedIds: ['outside-1', 'outside-3'], ids: ['outside-3', 'outside-1'] };
-  for (const invalid of [
-    { ...payload, ids: ['outside-1', 'outside-2'] },
-    { ...payload, ids: ['outside-1', 'outside-1'] },
-    { ...payload, ids: ['outside-1'], expectedIds: ['outside-1'] },
-    { ...payload, ids: ['outside-2', 'outside-1'], expectedIds: ['outside-1', 'outside-2'] },
-    { ...payload, part: 'unknown' },
+  for (const [status, invalid] of [
+    [400, { ...payload, ids: ['outside-1', 'outside-2'] }],
+    [400, { ...payload, ids: ['outside-1', 'outside-1'] }],
+    [409, { ...payload, ids: ['outside-1'], expectedIds: ['outside-1'] }],
+    [409, { ...payload, ids: ['outside-2', 'outside-1'], expectedIds: ['outside-1', 'outside-2'] }],
+    [400, { ...payload, part: 'unknown' }],
   ]) {
     const before = await readFile(file, 'utf8');
-    assert.ok((await h.request('POST', '/api/import/wardrobe/reorder', invalid)).status >= 400);
+    assert.equal((await h.request('POST', '/api/import/wardrobe/reorder', invalid)).status, status);
     assert.equal(await readFile(file, 'utf8'), before);
   }
   assert.equal((await h.request('POST', '/api/import/wardrobe/reorder', payload, { origin: 'https://foreign.test' })).status, 403);
@@ -177,7 +178,7 @@ test('legacy category migration clears saved positions while same-category edits
   assert.deepEqual([...records].sort(compareWardrobeItems).map(item => item.id), ['outside-2', 'outside-1']);
 });
 
-test('availability defaults to ready and persists through edits, ordering and restart without changing assets', async t => {
+test('availability defaults to ready and persists through edits and restart without changing assets', async t => {
   const h = await fixture(t), first = (await h.request()).body[0];
   assert.equal(first.availability, 'ready');
   const changed = await h.request('PATCH', `/api/import/wardrobe/${first.id}`, { revision: first.revision, changes: { availability: 'laundry' } });

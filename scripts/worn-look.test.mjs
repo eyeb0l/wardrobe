@@ -119,7 +119,7 @@ test('missing or corrupt selected cutouts fail before saving, and damaged proven
   await rm(image); await save(h,entry,body,409);
   await writeFile(image,'invalid'); await save(h,entry,body,409);
   const manifest = {version:1,outfits:[{id:'broken',name:'Broken',status:'accepted',garmentIds:['top-1'],occasion:['casual'],image:'outfit-images/broken.png',garmentWearId:'invalid'}]};
-  assert.throws(()=>validateManifest(manifest));
+  assert.throws(()=>validateManifest(manifest),{status:503,message:/Invalid outfits\[0\]\.garmentWearId/});
   assert.equal((await collection(h)).outfits.length,0);
 });
 

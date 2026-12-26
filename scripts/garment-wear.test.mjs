@@ -24,6 +24,8 @@ test('individual and bulk backdated wears persist after restart without changing
   assert.deepEqual(bulk.event.garmentIds, ['top-1', 'bottom-1']);
   await h.restart();
   const current = await h.request('GET', API);
+  const byId = (a, b) => a.id.localeCompare(b.id);
+  assert.deepEqual([...current.garmentWears].sort(byId), [one.event, bulk.event].sort(byId));
   assert.deepEqual(current.garmentWears, bulk.garmentWears);
   assert.deepEqual(current.plans, original.outfitPlans);
   const stored = JSON.parse(await readFile(file, 'utf8'));
