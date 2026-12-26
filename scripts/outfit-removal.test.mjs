@@ -130,11 +130,9 @@ test('restoring a removed look returns it with the wears it still has and withou
   assert.deepEqual(listed.outfits.map(item => item.id).sort(), h.originals.map(item => item.id).sort());
   assert.deepEqual(listed.removedOutfits, []);
   assert.deepEqual(listed.plans, [], 'plans cleared by removal are not restored');
-  const saved = JSON.parse(await readFile(file, 'utf8')).outfits[0];
+  const saved = validateManifest(JSON.parse(await readFile(file, 'utf8'))).outfits[0];
   assert.equal(saved.status, 'accepted');
   for (const key of ['removedAt', 'movedWearIds']) assert.equal(saved[key], undefined);
-  const manifestText = await readFile(file, 'utf8');
-  assert.doesNotThrow(() => validateManifest(JSON.parse(manifestText)));
 
   // It is usable again, and a repeated restore changes nothing.
   await h.request('POST', `${API}/original-1/favourite`, { favourite: true });

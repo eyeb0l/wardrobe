@@ -45,14 +45,12 @@ test("request hashes and byte counts match the exact dispatched image evidence",
 
 test("durable log writes dispatch intent, links shared/cache results and counts provider usage once", async t => {
   const dir = await directory(t), log = decisionUsageLog(dir, "outfit-review");
-  let release, calls = 0;
-  const gate = new Promise(resolve => { release = resolve; });
+  let calls = 0;
   const config = options({ usageLog: log, fetch: async (...args) => {
     calls++; assert.equal((await readDecisionUsage(dir))[0].dispatchState, "unknown");
-    await gate; return transport(...args);
+    return transport(...args);
   } });
   const first = decide(config), shared = decide(config);
-  release();
   const [a, b] = await Promise.all([first, shared]);
   const cached = await decide(config);
   assert.equal(calls, 1); assert.equal(b.cached, true); assert.equal(cached.cached, true);

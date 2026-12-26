@@ -33,7 +33,6 @@ for (const scenario of [
       WARDROBE_MODEL_REFERENCE: "reference.png",
     } });
     await plugin.configResolved({ root });
-    t.after(() => plugin.closeBundle?.());
     let handler;
     // Both development and preview use the same middleware.
     plugin.configurePreviewServer({ middlewares: { use(value) { handler = value; } } });

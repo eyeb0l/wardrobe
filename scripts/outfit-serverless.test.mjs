@@ -115,11 +115,16 @@ test("each hosted task runs one provider operation and survives fresh instances"
   assert.equal(h.scheduled.length, 1, "the external runner owns continuation scheduling");
 });
 
-test("hosted startup preserves in-flight work and does not dispose another instance", async (t) => {
+async function plannedSingle(t) {
   const h = await hostedHarness(t, { plan: [plan()] });
-  const first = await h.makePlugin();
-  const job = await h.create(first, 1);
-  await first.runTask(h.scheduled[0]);
+  const plugin = await h.makePlugin();
+  const job = await h.create(plugin, 1);
+  assert.equal(await plugin.runTask(h.scheduled[0]), true);
+  return { h, plugin, job };
+}
+
+test("hosted startup preserves in-flight work and does not dispose another instance", async (t) => {
+  const { h, plugin: first, job } = await plannedSingle(t);
   const file = path.join(h.dataDir, "outfit-jobs", job.id, "job.json");
   const persisted = JSON.parse(await readFile(file, "utf8"));
   persisted.outfits[0].status = "generating";
@@ -138,8 +143,7 @@ test("hosted startup preserves in-flight work and does not dispose another insta
 
 test("both hosted retry routes schedule saved work without executing it", async (t) => {
   let failImage = true;
-  let h;
-  h = await hostedHarness(t, { plan: [plan()], fetch: (kind) => kind === "planning"
+  const h = await hostedHarness(t, { fetch: (kind) => kind === "planning"
     ? Response.json({ output_text: JSON.stringify({ outfits: [plan()] }) })
     : failImage ? Response.json({}, { status: 503 }) : Response.json({ data: [{ b64_json: h.output.toString("base64") }] }) });
   const plugin = await h.makePlugin();
@@ -296,10 +300,7 @@ test("create and retry atomically persist task identity with the authorized job 
 });
 
 test("hosted outfit uploads reject queued generation and survive fresh invocations without scheduling", async (t) => {
-  const h = await hostedHarness(t, { plan: [plan(1)] });
-  let plugin = await h.makePlugin();
-  const job = await h.create(plugin, 1);
-  await plugin.runTask(h.scheduled[0]);
+  let { h, plugin, job } = await plannedSingle(t);
   const planned = await h.request(plugin, "GET", `${API}/jobs/${job.id}`);
   const upload = `${API}/jobs/${job.id}/outfits/${planned.outfits[0].id}/upload`;
   const input = { imageDataUrl: `data:image/png;base64,${(await h.image("#888888", 1024, 1024)).toString("base64")}` };
@@ -319,10 +320,7 @@ test("hosted outfit uploads reject queued generation and survive fresh invocatio
 });
 
 test("per-outfit rendering, approval and retry never download unrelated garment originals", async (t) => {
-  const h = await hostedHarness(t, { plan: [plan()] });
-  const plugin = await h.makePlugin();
-  const job = await h.create(plugin, 1);
-  await plugin.runTask(h.scheduled[0]);
+  const { h, plugin, job } = await plannedSingle(t);
   const unrelated = new Set(h.items.filter(item => !["top-3", "bottom-1"].includes(item.id)).map(item => `${item.id}.png`));
   let unrelatedReads = 0, selectedReads = 0;
   const storage = { ...localFs, async readFile(file, ...args) {
@@ -343,10 +341,7 @@ test("per-outfit rendering, approval and retry never download unrelated garment 
 });
 
 test("selected garment changes are still decoded before a paid call or approval", async (t) => {
-  const h = await hostedHarness(t, { plan: [plan()] });
-  const plugin = await h.makePlugin();
-  const job = await h.create(plugin, 1);
-  await plugin.runTask(h.scheduled[0]);
+  const { h, plugin, job } = await plannedSingle(t);
   const selected = path.join(h.dataDir, "imported", "top-3.png");
   const original = await readFile(selected);
   await writeFile(selected, "corrupt image");
@@ -364,10 +359,7 @@ test("selected garment changes are still decoded before a paid call or approval"
 });
 
 test("batched inventory keeps later valid duplicate IDs after missing or corrupt first records", async (t) => {
-  const h = await hostedHarness(t, { plan: [plan()] });
-  const plugin = await h.makePlugin();
-  const job = await h.create(plugin, 1);
-  await plugin.runTask(h.scheduled[0]);
+  const { h, plugin, job } = await plannedSingle(t);
   const top = h.items.find(item => item.id === "top-3");
   const bottom = h.items.find(item => item.id === "bottom-1");
   await writeFile(path.join(h.dataDir, "imported", "corrupt.png"), "not an image");
@@ -419,7 +411,7 @@ test("hosted variation and optional exact-piece photo persist through fresh inst
 
 test("a hosted marked edit persists its marks across instances and uses them in the durable task", async (t) => {
   const forms = [];
-  const h = await hostedHarness(t, { plan: [plan(1)], fetch: async (kind, init) => {
+  const h = await hostedHarness(t, { fetch: async (kind, init) => {
     if (kind === "planning") return Response.json({ output_text: JSON.stringify({ outfits: [plan(1)] }) });
     forms.push(init.body);
     return Response.json({ data: [{ b64_json: h.output.toString("base64") }] });

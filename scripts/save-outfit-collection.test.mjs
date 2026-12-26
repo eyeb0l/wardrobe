@@ -29,7 +29,7 @@ async function fixture(t, { existing = true } = {}) {
   const bytes = await image();
   const first = { ...outfit("old-look"), futureMetadata: { rating: 3 } };
   const manifest = { version: 1, futureCollectionField: { keep: true }, outfits: existing ? [first] : [] };
-  await writeFile(path.join(dataDir, "outfits.json"), JSON.stringify(manifest));
+  if (existing) await writeFile(path.join(dataDir, "outfits.json"), JSON.stringify(manifest));
   await writeFile(path.join(dataDir, "library.json"), JSON.stringify(library));
   if (existing) await writeFile(path.join(dataDir, first.image), bytes);
   const stagedManifestPath = path.join(stage, "outfits.json");
@@ -90,16 +90,22 @@ test("immutable filename collisions never replace stored images", async (t) => {
   assert.deepEqual(await h.read(), h.manifest);
 });
 
-test("failed manifest save can be retried with a regenerated image", async (t) => {
-  const h = await fixture(t);
+async function saveWithManifestRenameFailure(h, error, onWrite = 0) {
+  const target = path.join(h.dataDir, "outfits.json");
   const rename = fs.rename;
+  let writes = 0;
   fs.rename = async (source, destination) => {
-    if (destination === path.join(h.dataDir, "outfits.json")) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    if (destination === target && (!onWrite || ++writes === onWrite)) throw error;
     return rename(source, destination);
   };
   syncBuiltinESMExports();
-  try { await assert.rejects(h.save(), /disk full/); }
+  try { await assert.rejects(h.save(), new RegExp(error.message)); }
   finally { fs.rename = rename; syncBuiltinESMExports(); }
+}
+
+test("failed manifest save can be retried with a regenerated image", async (t) => {
+  const h = await fixture(t);
+  await saveWithManifestRenameFailure(h, Object.assign(new Error("disk full"), { code: "ENOSPC" }));
   assert.deepEqual(await h.read(), h.manifest);
   await h.staging([outfit("new-look")], await h.image("red"));
   assert.equal((await h.save()).added, 1);
@@ -108,16 +114,7 @@ test("failed manifest save can be retried with a regenerated image", async (t) =
 
 test("brand-new stores retain a retryable manifest after a partial commit", async (t) => {
   const h = await fixture(t, { existing: false });
-  await rm(path.join(h.dataDir, "outfits.json"));
-  const rename = fs.rename;
-  let writes = 0;
-  fs.rename = async (source, destination) => {
-    if (destination === path.join(h.dataDir, "outfits.json") && ++writes === 2) throw new Error("interrupted final save");
-    return rename(source, destination);
-  };
-  syncBuiltinESMExports();
-  try { await assert.rejects(h.save(), /interrupted final save/); }
-  finally { fs.rename = rename; syncBuiltinESMExports(); }
+  await saveWithManifestRenameFailure(h, new Error("interrupted final save"), 2);
   assert.deepEqual(await h.read(), { version: 1, outfits: [] });
   assert.equal((await h.save()).added, 1);
 });
@@ -185,8 +182,7 @@ test("staged IDs, image names and references follow the collection's conventions
     [{ ...outfit("new-look"), modelReferenceId: undefined }, /modelReferenceId/],
     [{ ...outfit("new-look"), modelReferenceId: "reference-2" }, /modelReferenceId/],
   ]) {
-    await writeFile(path.join(h.stage, record.image), h.bytes);
-    await writeFile(h.stagedManifestPath, JSON.stringify({ version: 1, outfits: [record] }));
+    await h.staging([record]);
     await assert.rejects(h.save(), message);
   }
 });

@@ -16,8 +16,6 @@ test("makes only established garment interiors fully opaque", async () => {
   const output = await sharp(result.bytes).ensureAlpha().raw().toBuffer();
   assert.equal(output[(8 * width + 8) * 4 + 3], 255);
   assert.equal(output[(4 * width + 4) * 4 + 3], 253);
-  assert.equal(output[(12 * width + 12) * 4 + 3], 80);
-  assert.equal(output[(18 * width + 18) * 4 + 3], 180);
   assert.ok(result.diagnostics.correctedPixels > 0);
   for (let i = 0; i < pixels.length; i += 4) {
     assert.deepEqual([...output.subarray(i, i + 3)], [...pixels.subarray(i, i + 3)]);

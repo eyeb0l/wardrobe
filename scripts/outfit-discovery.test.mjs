@@ -126,7 +126,6 @@ test("large collections judge every candidate independently and reuse cached jud
   assert.equal(h.calls.length, 30);
   assert.ok(h.calls.every(call => decisionMetadata(call).candidates.length === 1 && decisionMetadata(call).context.comparisonStage === "absolute"));
   assert.equal(h.calls.at(-1).input[0].content[0].type, "input_text");
-  assert.equal(decisionMetadata(h.calls.at(-1)).context.comparisonStage, "absolute");
   assert.equal(h.charges.length, 30);
   const repeated = await h.request();
   assert.equal(repeated.cached, true); assert.equal(repeated.inputTokens, 0);

@@ -2,12 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createViewResource } from "../src/view-resource.mjs";
 
-function deferred() {
-  let resolve, reject;
-  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
-  return { promise, resolve, reject };
-}
-
 test("a retained view reuses fresh data, refreshes after its TTL, and allows a forced focus refresh", async () => {
   let now = 0, reads = 0;
   const values = [];
@@ -23,7 +17,7 @@ test("a retained view reuses fresh data, refreshes after its TTL, and allows a f
 });
 
 test("overlapping return, focus and refresh actions share a pending read", async () => {
-  const response = deferred();
+  const response = Promise.withResolvers();
   let reads = 0;
   const resource = createViewResource({ load: () => { reads++; return response.promise; }, onValue: () => {}, onError: assert.fail });
   const first = resource.refresh();
@@ -34,7 +28,7 @@ test("overlapping return, focus and refresh actions share a pending read", async
 });
 
 test("settings can finish and enable readiness while history is still pending", async () => {
-  const historyResponse = deferred();
+  const historyResponse = Promise.withResolvers();
   const loaded = [];
   const settings = createViewResource({ load: async () => ({ ready: true }), onValue: () => loaded.push("settings"), onError: assert.fail });
   const history = createViewResource({ load: () => historyResponse.promise, onValue: () => loaded.push("history"), onError: assert.fail });
@@ -47,7 +41,7 @@ test("settings can finish and enable readiness while history is still pending", 
 });
 
 test("hiding a view aborts requests and fences late values and loading changes", async () => {
-  const old = deferred(), next = deferred();
+  const old = Promise.withResolvers(), next = Promise.withResolvers();
   const values = [], loading = [], signals = [];
   const resource = createViewResource({
     load: (signal) => { signals.push(signal); return signals.length === 1 ? old.promise : next.promise; },
@@ -69,7 +63,7 @@ test("hiding a view aborts requests and fences late values and loading changes",
 });
 
 test("mutation invalidation discards pending pre-mutation data and bypasses freshness", async () => {
-  const old = deferred();
+  const old = Promise.withResolvers();
   let reads = 0;
   const values = [];
   const resource = createViewResource({ load: () => ++reads === 1 ? old.promise : Promise.resolve("updated"), onValue: (value) => values.push(value), onError: assert.fail });
@@ -86,7 +80,7 @@ test("mutation invalidation discards pending pre-mutation data and bypasses fres
 });
 
 test("errors are retryable on return and cancelled errors are not shown", async () => {
-  const errors = [], cancelled = deferred();
+  const errors = [], cancelled = Promise.withResolvers();
   let reads = 0;
   const resource = createViewResource({
     load: () => ++reads === 1 ? Promise.reject(new Error("Offline")) : reads === 2 ? cancelled.promise : Promise.resolve("ready"),

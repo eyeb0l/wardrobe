@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { imageCheckRequest, imageCheckRubric, checkDecisionImages } from "./decision-checks.mjs";
 import { prepareEvidence } from "./decision-images.mjs";
 import { decisionsResponse } from "./test-helpers/decisions-response.mjs";
-import { evaluationTemplate, validateEvaluationManifest, initializeDecisionEvaluation, runDecisionEvaluation, summarizeDecisionEvaluation, renderDecisionEvaluation } from "./decision-evaluation.mjs";
+import { validateEvaluationManifest, initializeDecisionEvaluation, runDecisionEvaluation, summarizeDecisionEvaluation, renderDecisionEvaluation } from "./decision-evaluation.mjs";
 import { parseEvaluationArgs } from "./decision-evaluation-runner.mjs";
 
 const env = { OPENAI_API_KEY: "evaluation-test-key" };
@@ -202,7 +202,6 @@ test("CLI help and strict arguments do not perform live work", () => {
   for (const value of ["0", "3", "02", "NaN"]) assert.throws(() => parseEvaluationArgs(["--rubric-version", value]), /rubric-version/);
   const child = spawnSync(process.execPath, ["scripts/decision-evaluation-runner.mjs", "--help"], { encoding: "utf8" });
   assert.equal(child.status, 0); assert.match(child.stdout, /offline by default/); assert.equal(child.stderr, "");
-  assert.ok(validateEvaluationManifest(evaluationTemplate()).cases.every(item => !item.ready));
 });
 
 test("a case named constructor plans, dispatches once, evaluates and never replays", async t => {

@@ -248,8 +248,7 @@ test("single-pass Shopping excludes corrupt cutouts and retains contiguous label
 test("Shopping keeps wardrobe order in labels and contact sheets when a later cutout finishes reading first", async (t) => {
   const h = await harness(t);
   const [top, bottom] = [h.items[0], h.items.find((item) => item.id === "bottom-1")];
-  let bottomRead;
-  const bottomDone = new Promise((resolve) => { bottomRead = resolve; });
+  const { promise: bottomDone, resolve: bottomRead } = Promise.withResolvers();
   h.setImageReadHook(async (file) => { if (file.endsWith("top-1.png")) await bottomDone; else if (file.endsWith("bottom-1.png")) bottomRead(); });
   await h.analyze({ wardrobeItems: [top, bottom] });
   const request = h.requests[0].request;
@@ -287,9 +286,8 @@ test("a selected reference with a readable header but corrupt pixels is rejected
 
 test("disconnect during cutout preparation stops the next read and releases the Shopping slot", async (t) => {
   const h = await harness(t);
-  let entered, release;
-  const started = new Promise((resolve) => { entered = resolve; });
-  const held = new Promise((resolve) => { release = resolve; });
+  const { promise: started, resolve: entered } = Promise.withResolvers();
+  const { promise: held, resolve: release } = Promise.withResolvers();
   // Six cutout reads run at once; hold them all so none can start a later read.
   let inFlight = 0;
   h.setImageReadHook(async (file) => { if (file.includes(`${path.sep}imported${path.sep}`)) { if (++inFlight === 6) entered(); await held; } });
@@ -474,10 +472,9 @@ test("provider errors are safe, explicit and never retried automatically", async
 
 test("one concurrent analysis is allowed and the slot is reusable after completion", async (t) => {
   const h = await harness(t);
-  let complete;
-  let started;
-  const start = new Promise((resolve) => { started = resolve; });
-  h.setResponse(() => { started(); return new Promise((resolve) => { complete = resolve; }); });
+  const { promise: start, resolve: started } = Promise.withResolvers();
+  const { promise: response, resolve: complete } = Promise.withResolvers();
+  h.setResponse(() => { started(); return response; });
   const first = h.analyze();
   await start;
   await h.analyze({}, 409);
@@ -504,8 +501,7 @@ test("timeout aborts even an uncooperative provider and does not retry", async (
 
 test("shutdown cancels pending requests and config replacement supports the preview lifecycle", async (t) => {
   const h = await harness(t);
-  let started;
-  const start = new Promise((resolve) => { started = resolve; });
+  const { promise: start, resolve: started } = Promise.withResolvers();
   h.setResponse(() => { started(); return new Promise(() => {}); });
   const first = h.analyze({}, 503);
   await start;
@@ -522,9 +518,8 @@ test("shutdown cancels pending requests and config replacement supports the prev
 test("a real HTTP client disconnect aborts the provider and releases the next check", async (t) => {
   const h = await harness(t);
   const origin = await h.serve();
-  let started, cancelled;
-  const start = new Promise((resolve) => { started = resolve; });
-  const cancel = new Promise((resolve) => { cancelled = resolve; });
+  const { promise: start, resolve: started } = Promise.withResolvers();
+  const { promise: cancel, resolve: cancelled } = Promise.withResolvers();
   h.setResponse((request, options) => {
     options.signal.addEventListener("abort", cancelled, { once: true });
     started();
@@ -885,8 +880,7 @@ for (const asset of ["shortlisted", "other-owned", "person", "library"]) {
 }
 
 test("shutdown during the final explanation aborts the request without publishing an earlier recommendation", async t => {
-  let started;
-  const dispatched = new Promise(resolve => { started = resolve; });
+  const { promise: dispatched, resolve: started } = Promise.withResolvers();
   const h = await harness(t, { env: overlapEnv, response: async (request, options) => {
     if (request.text.format.name === "wardrobe_shopping_shortlist") return shortlisted(["top-1"])(request);
     started(); return new Promise((resolve, reject) => options.signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true }));

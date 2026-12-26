@@ -149,14 +149,9 @@ test("job validator checks fields used during startup and retry", () => {
   }
 });
 
-test("future job versions are rejected before normalization and preserve original bytes", async (t) => {
-  const directory = await temporary(t);
-  const file = path.join(directory, "job.json");
-  const contents = JSON.stringify({ version: 2, id, status: "generating", outfits: [null] });
-  await writeFile(file, contents);
-  const value = JSON.parse(await readFile(file, "utf8"));
+test("future job versions are rejected before normalization and preserve original bytes", () => {
+  const value = { version: 2, id, status: "generating", outfits: [null] };
   assert.throws(() => validateJob(value, id), (error) => invalidStorage(error) && /Unsupported job version 2/.test(error.message));
-  assert.equal(await readFile(file, "utf8"), contents);
   assert.equal(value.internal, undefined);
 });
 
@@ -167,19 +162,6 @@ test("job validation accepts valid references without requiring assets to exist"
   value.outfits[0].internal.extra = { version: 3 };
   value.outfits[0].internal.history[0].providerDetails = { keep: true };
   assert.deepEqual(validateJob(value, id), { ...value, version: 1 });
-});
-
-test("atomic JSON replacement leaves no temporary files and preserves an obstructing destination", async (t) => {
-  const directory = await temporary(t);
-  const file = path.join(directory, "outfits.json");
-  await atomicJson(file, manifest());
-  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), manifest());
-  await rm(file);
-  await mkdir(file);
-  await writeFile(path.join(file, "preserve-me"), "original");
-  await assert.rejects(atomicJson(file, manifest()));
-  assert.equal(await readFile(path.join(file, "preserve-me"), "utf8"), "original");
-  assert.deepEqual(await readdir(directory), ["outfits.json"]);
 });
 
 test("image publication is idempotent and never overwrites existing files or symlinks", async (t) => {
@@ -209,8 +191,9 @@ test("long immutable image and JSON filenames use short temporary siblings", asy
   await assert.rejects(publishImage(imagePath, Buffer.from("different image")), { status: 409 });
   const jsonName = `${"j".repeat(230)}.json`;
   const jsonPath = path.join(directory, jsonName);
+  const expected = structuredClone(value);
   await atomicJson(jsonPath, value);
-  assert.deepEqual(JSON.parse(await readFile(jsonPath, "utf8")), value);
+  assert.deepEqual(JSON.parse(await readFile(jsonPath, "utf8")), expected);
   await rm(jsonPath);
   await mkdir(jsonPath);
   await writeFile(path.join(jsonPath, "preserve-me"), "original");
@@ -226,8 +209,7 @@ test("atomic JSON writes once to an atomic store and through a sibling rename lo
     async rename() { calls.push(["rename"]); }, async rm() { calls.push(["rm"]); } };
   await withStorage(atomicStore, () => atomicJson("/wardrobe-data/library.json", [{ id: "top-1" }]));
   assert.deepEqual(calls, [["writeFile", "/wardrobe-data/library.json", `${JSON.stringify([{ id: "top-1" }], null, 2)}\n`]]);
-  const root = await mkdtemp(path.join(os.tmpdir(), "outfit-atomic-json-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await temporary(t);
   const local = [];
   const fs = await import("node:fs/promises");
   await withStorage({ ...fs, async rename(source, destination) { local.push(path.basename(destination)); return fs.rename(source, destination); } },

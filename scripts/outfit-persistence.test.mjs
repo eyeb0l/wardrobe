@@ -6,9 +6,9 @@ import path from "node:path";
 import test from "node:test";
 import { API, harness, plan } from "./test-helpers/outfit-harness.mjs";
 
-async function failRename(t, destination, code = "ENOSPC") {
+async function failRename(t, destination, code = "ENOSPC", count = 1) {
   const original = fs.rename;
-  let remaining = 1;
+  let remaining = count;
   fs.rename = async (from, to) => {
     if (to === destination && remaining-- > 0) throw Object.assign(new Error("Injected local write failure"), { code });
     return original(from, to);
@@ -201,13 +201,7 @@ test("persistent progress-save failure reports retryable failure without paid re
   const h = await harness(t, { analysis: () => new Promise((resolve) => { releaseAnalysis = () => resolve(Response.json({ output_text: JSON.stringify({ outfits: [plan()] }) })); }) });
   const job = await h.create();
   const file = await jobPath(h, job);
-  const original = fs.rename;
-  fs.rename = async (from, to) => {
-    if (to === file) throw Object.assign(new Error("Injected persistent disk full"), { code: "ENOSPC" });
-    return original(from, to);
-  };
-  syncBuiltinESMExports();
-  t.after(() => { fs.rename = original; syncBuiltinESMExports(); });
+  const restore = await failRename(t, file, "ENOSPC", Infinity);
   for (let i = 0; i < 200 && !releaseAnalysis; i++) await new Promise((resolve) => setTimeout(resolve, 5));
   assert.ok(releaseAnalysis);
   releaseAnalysis();
@@ -215,7 +209,7 @@ test("persistent progress-save failure reports retryable failure without paid re
   assert.equal(failed.status, "failed");
   assert.ok(!failed.outfits.some((outfit) => ["planned", "generating"].includes(outfit.status)));
   assert.equal(h.requests.length, 1);
-  fs.rename = original; syncBuiltinESMExports();
+  restore();
   h.setAnalysis([plan()]);
   await h.request("POST", `${API}/jobs/${job.id}/retry`, {}, 202);
   assert.equal((await h.settled(job.id)).status, "review");

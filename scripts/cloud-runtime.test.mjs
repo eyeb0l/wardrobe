@@ -426,7 +426,6 @@ test("hosted reference photos can be added and replaced in cloud storage from th
   }
   const write = (...args) => h.write(() => call(...args));
   const read = (...args) => h.read(() => call(...args));
-  await h.write(() => mkdir(CLOUD_ROOT, { recursive: true }));
 
   const empty = (await read("GET", "/api/import/config")).body;
   assert.equal(empty.hasModelReference, false);
@@ -560,28 +559,32 @@ test("shopping requests take only short leases, while job and outfit routes keep
   for (const pathname of ["/api/import/jobs", "/api/outfits/look-1/accessories", "/api/outfits/weather/estimate", "/api/outfits/jobs", "/api/shopping/config"]) assert.equal(leaseFreeRequests(pathname), false, pathname);
 });
 
+async function assertLeaseReleaseAndReacquire(h, pathname, unsafeFile) {
+  let release, started;
+  const gate = new Promise(resolve => { release = resolve; });
+  const entered = new Promise(resolve => { started = resolve; });
+  const running = h.write(async () => {
+    const result = await outsideRequestLease(h.store, pathname, async () => {
+      started();
+      await gate;
+      await assert.rejects(writeFile(unsafeFile, "unsafe"), { code: "ESTALE" });
+      return "detached";
+    });
+    await writeFile(`${CLOUD_ROOT}/result.json`, result);
+  });
+  await entered;
+  try {
+    const other = h.otherStore();
+    await other.withLease(() => other.writeFile(`${CLOUD_ROOT}/other-item.json`, "saved"));
+  } finally { release(); await running; }
+  assert.equal(await h.store.readFile(`${CLOUD_ROOT}/result.json`, "utf8"), "detached");
+  assert.equal(await h.store.readFile(`${CLOUD_ROOT}/other-item.json`, "utf8"), "saved");
+}
+
 for (const pathname of ["/api/import/jobs", "/api/outfits/look-1/accessories", "/api/outfits/weather/estimate"]) {
   test(`${pathname} releases the request writer during provider work and reacquires before saving`, async t => {
     const h = await harness(t);
-    let release, started;
-    const gate = new Promise(resolve => { release = resolve; });
-    const entered = new Promise(resolve => { started = resolve; });
-    const running = h.write(async () => {
-      const result = await outsideRequestLease(h.store, pathname, async () => {
-        started();
-        await gate;
-        await assert.rejects(writeFile(`${CLOUD_ROOT}/unsafe.json`, "unsafe"), { code: "ESTALE" });
-        return "analysed";
-      });
-      await writeFile(`${CLOUD_ROOT}/result.json`, result);
-    });
-    await entered;
-    try {
-      const other = h.otherStore();
-      await other.withLease(() => other.writeFile(`${CLOUD_ROOT}/other-item.json`, "saved"));
-    } finally { release(); await running; }
-    assert.equal(await h.store.readFile(`${CLOUD_ROOT}/result.json`, "utf8"), "analysed");
-    assert.equal(await h.store.readFile(`${CLOUD_ROOT}/other-item.json`, "utf8"), "saved");
+    await assertLeaseReleaseAndReacquire(h, pathname, `${CLOUD_ROOT}/unsafe.json`);
   });
 }
 
@@ -635,25 +638,8 @@ for (const kind of ["crop", "outfit", "cleanup", "retry"]) {
       await mkdir(file.slice(0, file.lastIndexOf("/")), { recursive: true });
       await writeFile(file, "original");
     });
-    let release, started;
-    const gate = new Promise(resolve => { release = resolve; });
-    const entered = new Promise(resolve => { started = resolve; });
-    const running = h.write(async () => {
-      const result = await outsideRequestLease(h.store, route(id), async () => {
-        started();
-        await gate;
-        await assert.rejects(writeFile(file, "unsafe"), { code: "ESTALE" });
-        return "checked";
-      });
-      await writeFile(`${CLOUD_ROOT}/result.json`, result);
-    });
-    await entered;
-    try {
-      const other = h.otherStore();
-      await other.withLease(() => other.writeFile(`${CLOUD_ROOT}/other-item.json`, "saved"));
-    } finally { release(); await running; }
+    await assertLeaseReleaseAndReacquire(h, route(id), file);
     assert.equal(await h.store.readFile(file, "utf8"), "original");
-    assert.equal(await h.store.readFile(`${CLOUD_ROOT}/result.json`, "utf8"), "checked");
   });
 
   test(`${kind} checks discard stale results after manual changes or deletion`, async t => {
@@ -761,11 +747,9 @@ for (const pathname of ["/api/outfits/discovery/rank", "/api/outfits/discovery/s
     // Both calls share the same warm store and request storage context, as the
     // two candidate workers in one hosted discovery request do.
     const followers = [2, 3].map(index => request(pathname, index));
-    let results;
     try {
       await waiting;
-    } finally { release(); results = await Promise.all([...blockers, ...followers]); }
-    assert.equal(results.length, 4);
+    } finally { release(); await Promise.all([...blockers, ...followers]); }
     assert.equal(calls, 4);
     assert.equal(reservations, 4);
     assert.equal(peak, 2);

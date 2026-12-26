@@ -140,8 +140,7 @@ test("weather estimates validate requests and provider output", async (t) => {
     { outfits: [] },
   ]) {
     h.setAnalysis(() => respond(invalid));
-    const { status, result } = await h.request("POST", `${API}/weather/estimate`, { outfitIds: ["original-1"] }, null);
-    assert.equal(status, 502);
+    const result = await h.request("POST", `${API}/weather/estimate`, { outfitIds: ["original-1"] }, 502);
     assert.match(result.error, /invalid weather details/);
   }
   assert.equal((await h.request("GET", API)).outfits.find((outfit) => outfit.id === "original-1").weather, undefined);
@@ -149,9 +148,8 @@ test("weather estimates validate requests and provider output", async (t) => {
 
 test("weather estimates require a key, run one at a time and skip looks changed meanwhile", async (t) => {
   const offline = await harness(t, { env: { OPENAI_API_KEY: "" } });
-  const missing = await offline.request("POST", `${API}/weather/estimate`, { outfitIds: ["original-1"] }, null);
-  assert.equal(missing.status, 503);
-  assert.match(missing.result.error, /add weather details to a look yourself/);
+  const missing = await offline.request("POST", `${API}/weather/estimate`, { outfitIds: ["original-1"] }, 503);
+  assert.match(missing.error, /add weather details to a look yourself/);
 
   const h = await harness(t);
   let release, entered;
@@ -160,8 +158,7 @@ test("weather estimates require a key, run one at a time and skip looks changed 
   h.setAnalysis(async () => { entered(); await gate; return respond({ outfits: [{ id: "original-1", weather: mild }, { id: "original-2", weather: mild }] }); });
   const running = h.request("POST", `${API}/weather/estimate`, { outfitIds: ["original-1", "original-2"] });
   await started;
-  const busy = await h.request("POST", `${API}/weather/estimate`, { outfitIds: ["original-3"] }, null);
-  assert.equal(busy.status, 429);
+  await h.request("POST", `${API}/weather/estimate`, { outfitIds: ["original-3"] }, 429);
   // A manual edit made during the provider call wins.
   const manual = await h.request("POST", `${API}/original-2/weather`, { weather: { minTempC: -5, maxTempC: 5, rain: "suited", note: "Coat" }, expectedUpdatedAt: null });
   release();
@@ -178,8 +175,7 @@ test("weather details can be edited, cleared and are protected from stale edits"
   assert.equal(saved.weather.note, "Linen shirt");
   assert.ok(Date.parse(saved.weather.updatedAt));
   assert.match(saved.image, /^\/api\/outfits\/images\//);
-  const stale = await h.request("POST", `${API}/original-1/weather`, { weather: mild, expectedUpdatedAt: null }, null);
-  assert.equal(stale.status, 409);
+  await h.request("POST", `${API}/original-1/weather`, { weather: mild, expectedUpdatedAt: null }, 409);
   await h.request("POST", `${API}/original-1/weather`, { weather: { ...mild, minTempC: 19 }, expectedUpdatedAt: saved.weather.updatedAt }, 400);
   await h.request("POST", `${API}/original-1/weather`, { weather: mild }, 409);
   await h.request("POST", `${API}/unknown-look/weather`, { weather: mild, expectedUpdatedAt: null }, 404);
