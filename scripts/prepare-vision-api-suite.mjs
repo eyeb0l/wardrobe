@@ -49,7 +49,7 @@ const TASK_FORMATS = Object.freeze({
   accessories: 'outfit_accessories',
 });
 
-async function loadPlaywright({ projectRoot = process.cwd(), playwrightModule } = {}) {
+export async function loadPlaywright({ projectRoot = process.cwd(), playwrightModule } = {}) {
   const override = playwrightModule || process.env.VISION_EVAL_PLAYWRIGHT_MODULE;
   let mod;
   if (override) {

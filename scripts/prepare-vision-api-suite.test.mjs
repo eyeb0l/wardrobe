@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import sharp from 'sharp';
-import {browserPreparer,createCaptureHarness,externalizeRequest} from './prepare-vision-api-suite.mjs';
+import {browserPreparer,createCaptureHarness,externalizeRequest,loadPlaywright} from './prepare-vision-api-suite.mjs';
 
 async function makeSyntheticSnapshot() {
   const snapshot=await fs.mkdtemp(path.join(os.tmpdir(),'vision-capture-test-'));
@@ -118,11 +118,25 @@ test('browserPreparer defaults to project Playwright dependency and honors expli
     else process.env.VISION_EVAL_PLAYWRIGHT_MODULE=prevOverride;
   });
 
-  const preparer=await browserPreparer({projectRoot:process.cwd()});
+  // Default resolution loads the real project @playwright/test dependency (no hardcoded user path).
+  const projectPw=await loadPlaywright({projectRoot:process.cwd()});
+  assert.equal(typeof projectPw?.chromium?.launch,'function');
+
+  // Exercise browserPreparer's default projectRoot resolution without requiring a downloaded Chromium binary.
+  const fakeProject=path.join(dir,'project');
+  await fs.mkdir(path.join(fakeProject,'src'),{recursive:true});
+  await fs.mkdir(path.join(fakeProject,'node_modules','@playwright','test'),{recursive:true});
+  await fs.writeFile(path.join(fakeProject,'package.json'),JSON.stringify({name:'fake-project',type:'module'}));
+  await fs.writeFile(path.join(fakeProject,'src','image-upload.mjs'),'export async function prepareUploadImage() { return { dataUrl: "data:image/jpeg;base64,AA==" }; }\n');
+  await fs.writeFile(path.join(fakeProject,'node_modules','@playwright','test','package.json'),JSON.stringify({name:'@playwright/test',type:'module',main:'index.mjs'}));
+  await fs.writeFile(path.join(fakeProject,'node_modules','@playwright','test','index.mjs'),`export const chromium = { async launch({ headless }) { return { version: () => headless ? 'project-pw-headless' : 'headed', async newPage() { return { async route() {}, async evaluate(fn, arg) { return { dataUrl: 'data:image/jpeg;base64,PROJECT==', width: 120, height: 180, shopping: arg.shopping }; } }; }, async close() {} }; } };\n`);
+
+  const preparer=await browserPreparer({projectRoot:fakeProject});
   try{
-    assert.ok(typeof preparer.version==='string'&&preparer.version.length>0);
+    assert.equal(preparer.version,'project-pw-headless');
     const prepared=await preparer.prepare(jpgPath,true);
-    assert.match(prepared.dataUrl,/^data:image\/jpeg;base64,/);
+    assert.equal(prepared.dataUrl,'data:image/jpeg;base64,PROJECT==');
+    assert.equal(prepared.shopping,true);
     assert.equal(prepared.originalSha256,createHash('sha256').update(jpgBytes).digest('hex'));
   }finally{await preparer.close();}
 
