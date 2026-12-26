@@ -4,8 +4,9 @@ import sharp from "sharp";
 import { importWebsiteProduct, fetchWebsiteResource, websiteUrl } from "./website-import.mjs";
 import { outfitContactSheets } from "./outfit-api.mjs";
 import { contactTiles } from "./contact-tiles.mjs";
-import { assertSameOriginMutation } from "./request-guards.mjs";
+import { assertSameOriginMutation, readRequestText } from "./request-guards.mjs";
 import { sendJson } from "./list-response.mjs";
+import { WARDROBE_PARTS } from "../shared/wardrobe-order.mjs";
 
 import { gapsSchema, validateGaps, gapsPrompt } from "./shopping-gaps.mjs";
 import { compareShoppingOverlap, shoppingOverlapReady, overlapImageHash, overlapSummary } from "./shopping-overlap.mjs";
@@ -15,7 +16,6 @@ import { modelReferenceImageUrl, publicModelReferences } from "./model-reference
 import { generateTryOn } from "./shopping-try-on.mjs";
 
 const API = "/api/shopping";
-const PARTS = ["upperbody", "dresses", "wholebody_up", "lowerbody", "accessories_up", "shoes"];
 const VERDICTS = ["good-addition", "consider", "skip", "unclear"];
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -42,17 +42,11 @@ function providerJson(response, noun = "output") {
 }
 
 async function readBody(req) {
-  if (Number(req.headers?.["content-length"]) > MAX_BODY_BYTES) throw fail("Upload request is too large. Choose a smaller image.", 413);
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of req) {
-    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    size += bytes.length;
-    if (size > MAX_BODY_BYTES) throw fail("Upload request is too large. Choose a smaller image.", 413);
-    chunks.push(bytes);
-  }
+  const tooLarge = "Upload request is too large. Choose a smaller image.";
+  if (Number(req.headers?.["content-length"]) > MAX_BODY_BYTES) throw fail(tooLarge, 413);
+  const text = await readRequestText(req, MAX_BODY_BYTES, tooLarge);
   try {
-    const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const value = JSON.parse(text);
     if (!object(value)) throw new Error();
     return value;
   } catch { throw fail("Expected a JSON object"); }
@@ -185,7 +179,7 @@ export function wardrobeShoppingApi(options = {}) {
     if (!Array.isArray(records)) throw fail("The wardrobe library is invalid. Restore library.json before continuing.", 503);
     const result = new Map();
     const candidates = records.flatMap((record) => {
-      if (!object(record) || record.hidden || !validId(record.id) || !PARTS.includes(record.part)) return [];
+      if (!object(record) || record.hidden || !validId(record.id) || !WARDROBE_PARTS.includes(record.part)) return [];
       const match = typeof record.image === "string" && record.image.match(/^\/api\/import\/library\/([a-z0-9][a-z0-9._-]*\.(?:png|jpe?g|webp))$/i);
       return match ? [{ record, filename: match[1] }] : [];
     });
@@ -209,7 +203,7 @@ export function wardrobeShoppingApi(options = {}) {
       if (!object(record) || !validId(record.id) || seen.has(record.id)) throw fail("Invalid wardrobe item.");
       seen.add(record.id);
       if (!available.has(record.id)) continue;
-      if (!PARTS.includes(record.part) || !Array.isArray(record.tags) || record.tags.length > 12) throw fail("Invalid wardrobe details.");
+      if (!WARDROBE_PARTS.includes(record.part) || !Array.isArray(record.tags) || record.tags.length > 12) throw fail("Invalid wardrobe details.");
       result.push({ id: record.id, name: text(record.name, "wardrobe name", 120, false) || "Wardrobe piece", part: record.part,
         color: record.color == null ? "" : text(record.color, "wardrobe color", 20, false), secondaryColor: record.secondaryColor == null ? null : text(record.secondaryColor, "secondary color", 20, false),
         tags: record.tags.map((tag) => text(tag, "wardrobe tag", 40, false)),

@@ -14,7 +14,7 @@ import { uiErrorMessage } from "./ui-error.mjs";
 
 import { wardrobeRequest, wardrobeRead, migrateBrowserEdits } from "./wardrobe-sync.mjs";
 import { rememberImageVersions } from "./image-versions.mjs";
-import { compareWardrobeItems, moveWithinCategory } from "../shared/wardrobe-order.mjs";
+import { compareWardrobeItems, moveWithinCategory, WARDROBE_CATEGORIES } from "../shared/wardrobe-order.mjs";
 import { garmentAvailability, inLaundry } from "../shared/garment-availability.mjs";
 import { ReorderableItem } from "./reorderable-item.jsx";
 import { CareLabelEditor } from "./care-label.jsx";
@@ -23,15 +23,7 @@ import { sameCare } from "../shared/garment-care.mjs";
 const OutfitView = lazy(() => import("./outfit-view.jsx").then((module) => ({ default: module.OutfitView })));
 const ShoppingView = lazy(() => import("./shopping-view.jsx").then((module) => ({ default: module.ShoppingView })));
 
-const TYPES = [
-  { id: "all", label: "All" },
-  { id: "upperbody", label: "Tops", singular: "Top" },
-  { id: "dresses", label: "Dresses", singular: "Dress" },
-  { id: "wholebody_up", label: "Jackets", singular: "Jacket" },
-  { id: "lowerbody", label: "Bottoms", singular: "Bottom" },
-  { id: "accessories_up", label: "Accessories", singular: "Accessory" },
-  { id: "shoes", label: "Shoes", singular: "Shoes" },
-];
+const TYPES = [{ id: "all", label: "All" }, ...WARDROBE_CATEGORIES];
 
 const TYPE_MAP = Object.fromEntries(TYPES.map((type) => [type.id, type]));
 

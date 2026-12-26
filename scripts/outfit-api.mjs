@@ -20,7 +20,7 @@ import { checkDecisionImages, imageCheckConfig } from "./decision-checks.mjs";
 import { decisionUsageLog } from "./decision-usage.mjs";
 import { outfitCombinations } from "../shared/outfit-combinations.mjs";
 import { validWearDate } from "../shared/outfit-activity.mjs";
-import { assertSameOriginMutation } from "./request-guards.mjs";
+import { assertSameOriginMutation, readRequestText } from "./request-guards.mjs";
 import { mapLimit } from "./map-limit.mjs";
 import { contactThumbnail, contactTiles } from "./contact-tiles.mjs";
 import { WEATHER_BATCH, WEATHER_GUIDANCE, WEATHER_SCHEMA, normalizeWeather, weatherRecord } from "../shared/outfit-weather.mjs";
@@ -55,16 +55,9 @@ async function containedFile(directory, filename) {
 }
 
 async function readBody(req, limit = 16 * 1024) {
-  let size = 0;
-  const chunks = [];
-  for await (const chunk of req) {
-    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    size += bytes.length;
-    if (size > limit) throw fail("Request body is too large", 413);
-    chunks.push(bytes);
-  }
+  const text = await readRequestText(req, limit, "Request body is too large");
   try {
-    const value = size ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+    const value = text ? JSON.parse(text) : {};
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
     return value;
   } catch { throw fail("Expected a JSON object"); }
@@ -969,24 +962,8 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
     if (outfit.status !== "review") throw fail("This outfit is not ready for review.", 409);
     if (expectedImage !== undefined && expectedImage !== outfit.image) throw fail("This outfit photo changed. Review the latest photo before approving.", 409);
     const current = await manifest();
-    if (job.targetOutfitId) {
-      const target = await variationPhotoTarget(job, outfit, current);
-      const items = await inventory({ verifyImageIds: new Set(outfit.garmentIds) });
-      validateSelection(outfit.garmentIds, items);
-      const candidate = await containedFile(path.join(jobsDir, job.id), outfit.internal.candidateFile);
-      const bytes = await readFile(candidate);
-      const decoded = sharp(bytes, { limitInputPixels: 64e6 });
-      const meta = await decoded.metadata();
-      if (meta.format !== "png" || !meta.width || meta.width !== meta.height) throw fail("The candidate image is invalid. Retry it before saving.", 409);
-      await decoded.stats();
-      const filename = `${outfit.id}-${createHash("sha256").update(bytes).digest("hex")}.png`;
-      await publishCandidateImage(candidate, path.join(imageDir, filename), bytes);
-      Object.assign(target, { image: `${API}/images/${filename}`, imageKind: "modelled", variationPhotoId: outfit.id, modelReferenceId: job.modelReferenceId, updatedAt: now() });
-      await atomicJson(path.join(dataDir, "outfits.json"), current);
-      outfit.status = "accepted"; outfit.image = target.image;
-      return;
-    }
-    const existing = current.outfits.find((item) => item.id === outfit.id);
+    const target = job.targetOutfitId ? await variationPhotoTarget(job, outfit, current) : null;
+    const existing = !target && current.outfits.find((item) => item.id === outfit.id);
     if (existing) {
       if (existing.status !== "accepted" || JSON.stringify(existing.garmentIds) !== JSON.stringify(outfit.garmentIds)) throw fail("This outfit ID already exists in the saved collection.", 409);
       outfit.status = "accepted";
@@ -995,19 +972,24 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
     }
     const items = await inventory({ verifyImageIds: new Set(outfit.garmentIds) });
     validateSelection(outfit.garmentIds, items);
-    const key = pairKey(outfit.garmentIds, items);
-    if (current.outfits.some((item) => item.status === "accepted" && pairKey(item.garmentIds || [], items) === key)) throw fail("This top-and-bottom combination is already saved.", 409);
+    if (!target) {
+      const key = pairKey(outfit.garmentIds, items);
+      if (current.outfits.some((item) => item.status === "accepted" && pairKey(item.garmentIds || [], items) === key)) throw fail("This top-and-bottom combination is already saved.", 409);
+    }
     const candidate = await containedFile(path.join(jobsDir, job.id), outfit.internal.candidateFile);
     const bytes = await readFile(candidate);
-    const meta = await sharp(bytes, { limitInputPixels: 64e6 }).metadata();
+    const decoded = sharp(bytes, { limitInputPixels: 64e6 });
+    const meta = await decoded.metadata();
     if (meta.format !== "png" || !meta.width || meta.width !== meta.height) throw fail("The candidate image is invalid. Retry it before saving.", 409);
-    await sharp(bytes, { limitInputPixels: 64e6 }).png().toBuffer();
+    await decoded.stats(); // Decodes every pixel, so a truncated file is never saved.
     const filename = `${outfit.id}-${createHash("sha256").update(bytes).digest("hex")}.png`;
     await publishCandidateImage(candidate, path.join(imageDir, filename), bytes);
-    const record = { id: outfit.id, name: outfit.name, occasion: outfit.occasion, garmentIds: outfit.garmentIds, reason: outfit.reason, setting: outfit.setting, ...(outfit.weather ? { weather: structuredClone(outfit.weather) } : {}), image: `${API}/images/${filename}`, status: "accepted", modelReferenceId: job.modelReferenceId, createdAt: now() };
-    await atomicJson(path.join(dataDir, "outfits.json"), { ...current, outfits: [...current.outfits, record] });
+    const image = `${API}/images/${filename}`;
+    if (target) Object.assign(target, { image, imageKind: "modelled", variationPhotoId: outfit.id, modelReferenceId: job.modelReferenceId, updatedAt: now() });
+    else current.outfits.push({ id: outfit.id, name: outfit.name, occasion: outfit.occasion, garmentIds: outfit.garmentIds, reason: outfit.reason, setting: outfit.setting, ...(outfit.weather ? { weather: structuredClone(outfit.weather) } : {}), image, status: "accepted", modelReferenceId: job.modelReferenceId, createdAt: now() });
+    await atomicJson(path.join(dataDir, "outfits.json"), current);
     outfit.status = "accepted";
-    outfit.image = record.image;
+    outfit.image = image;
   }
 
   async function variationPhotoTarget(job, outfit, saved) {

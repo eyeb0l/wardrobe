@@ -1,6 +1,6 @@
 import path from "node:path";
 import { containedFiles } from "./storage-fs.mjs";
-import { assertSameOriginMutation } from "./request-guards.mjs";
+import { assertSameOriginMutation, readRequestText } from "./request-guards.mjs";
 import { readManifest, acceptedFilename } from "./outfit-storage.mjs";
 import { readLibrary } from "./wardrobe-library.mjs";
 import { hashEvidence, decisionsConfig } from "./decisions.mjs";
@@ -111,16 +111,9 @@ export async function discoverySubjectUnchanged(dataDir, subject, images) {
 }
 
 async function readBody(req) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of req) {
-    const bytes = Buffer.from(chunk);
-    size += bytes.length;
-    if (size > 4096) throw fail("The discovery request is too large.", 413);
-    chunks.push(bytes);
-  }
+  const text = await readRequestText(req, 4096, "The discovery request is too large.");
   let body;
-  try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { throw fail("Expected a JSON object."); }
+  try { body = JSON.parse(text); } catch { throw fail("Expected a JSON object."); }
   if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.brief !== "string" || !body.brief.trim() || body.brief.length > 500) throw fail("Describe what you want in 1–500 characters.");
   return { ...body, brief: body.brief.trim().replace(/\s+/g, " ") };
 }

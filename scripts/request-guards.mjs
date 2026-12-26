@@ -5,6 +5,20 @@
 const fail = (message, status) => Object.assign(new Error(message), { status });
 const JSON_TYPE = /^application\/json(?:\s*;|$)/i;
 
+// Decode a request body, counting bytes as they arrive so an oversized or
+// undeclared length is refused before it is buffered. No body reads as "".
+export async function readRequestText(req, limit, tooLarge) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += bytes.length;
+    if (size > limit) throw fail(tooLarge, 413);
+    chunks.push(bytes);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 // `json: "required"` demands a JSON content type. `json: "if-body"` accepts a
 // bodiless request without one, but never an undeclared or non-JSON body.
 export function assertSameOriginMutation(req, { json = "if-body" } = {}) {

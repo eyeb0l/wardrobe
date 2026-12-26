@@ -8,6 +8,7 @@ import { ArrowCounterClockwise, Check, LinkSimple, Plus, SpinnerGap, Trash, Uplo
 import { IMAGE_ACCEPT, isImageUpload, prepareUploadImage } from "./image-upload.mjs";
 import { activeImportJobIds, importPollUrls, nextPollDelay, POLL_MIN_MS } from "./import-polling.mjs";
 import { isDetectionRetryRunning } from "../shared/detection-retry.mjs";
+import { WARDROBE_CATEGORIES } from "../shared/wardrobe-order.mjs";
 import { uiErrorMessage } from "./ui-error.mjs";
 import { ImageCheck } from "./image-check.jsx";
 import { marksFor, PhotoMarkup } from "./photo-markup.jsx";
@@ -26,14 +27,6 @@ export function trapDialogTab(event) {
 const API = "/api/import/jobs";
 const ASSET_API = "/api/import/assets";
 const CONFIG_API = "/api/import/config";
-const PARTS = [
-  ["upperbody", "Tops"],
-  ["dresses", "Dresses"],
-  ["wholebody_up", "Jackets"],
-  ["lowerbody", "Bottoms"],
-  ["accessories_up", "Accessories"],
-  ["shoes", "Shoes"],
-];
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 
 async function api(path, options, retries = 0) {
@@ -215,7 +208,7 @@ function ReviewEditor({ cleanupEditor, job, stage, draft, setDraft, regenPrompt,
             {originalGarment && <p className="import-card__detail">Your original item is ready on a transparent background. Check the edges and details below. Approving it adds the item and creates a modelled preview.</p>}
             {job.tidyGarment && <p className="import-card__detail">Check the tidied image against your original. Details, fabric texture and natural folds should stay true to the garment. <a href={job.originalAssetUrl} target="_blank" rel="noopener noreferrer">View original</a></p>}
             <div className="import-field"><label htmlFor={`name-${job.id}`}>Name</label><input id={`name-${job.id}`} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></div>
-            <div className="import-field"><label htmlFor={`part-${job.id}`}>Category</label><select id={`part-${job.id}`} value={draft.part} onChange={(event) => setDraft({ ...draft, part: event.target.value })}>{PARTS.map(([id, label]) => <option value={id} key={id}>{label}</option>)}</select></div>
+            <div className="import-field"><label htmlFor={`part-${job.id}`}>Category</label><select id={`part-${job.id}`} value={draft.part} onChange={(event) => setDraft({ ...draft, part: event.target.value })}>{WARDROBE_CATEGORIES.map(({ id, label }) => <option value={id} key={id}>{label}</option>)}</select></div>
             <div className="import-colours">
               <div className="import-field"><label htmlFor={`primary-${job.id}`}>Main colour</label><div className="import-colour-picker"><input id={`primary-${job.id}`} type="color" value={primaryValid ? draft.color : "#000000"} onChange={(event) => setDraft({ ...draft, color: event.target.value })} /><label htmlFor={`primary-${job.id}`}>Choose colour</label></div>{!primaryValid && <small className="import-field-error">Choose a main colour to continue.</small>}</div>
               <div className="import-field"><label htmlFor={`secondary-${job.id}`}>Second colour <span>optional</span></label>{draft.secondaryColor ? <div className="import-colour-picker"><input id={`secondary-${job.id}`} type="color" value={secondaryValid ? draft.secondaryColor : "#000000"} onChange={(event) => setDraft({ ...draft, secondaryColor: event.target.value })} /><button type="button" className="import-text-button" onClick={() => setDraft({ ...draft, secondaryColor: "" })}>Remove</button></div> : <button id={`secondary-${job.id}`} type="button" className="import-button import-add-colour" onClick={() => setDraft({ ...draft, secondaryColor: "#d8d0c2" })}><Plus size={14} aria-hidden="true" /> Add colour</button>}{!secondaryValid && <small className="import-field-error">Choose a second colour or remove it.</small>}</div>

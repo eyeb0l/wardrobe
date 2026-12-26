@@ -79,6 +79,27 @@ test("failed manifest save followed by regeneration can accept the new image", a
   assert.deepEqual(await fs.readFile(path.join(h.dataDir, "outfit-images", path.basename(saved.outfits[6].image))), different);
 });
 
+test("approval refuses a damaged photo or an already saved pair and leaves the look in review", async (t) => {
+  const h = await harness(t);
+  const job = await h.settled((await h.create()).id), [outfit] = job.outfits;
+  const manifest = path.join(h.dataDir, "outfits.json");
+  const saved = JSON.parse(await fs.readFile(manifest, "utf8"));
+  const { candidateFile } = JSON.parse(await fs.readFile(await jobPath(h, job), "utf8")).outfits[0].internal;
+  const candidate = path.join(path.dirname(await jobPath(h, job)), candidateFile);
+  const bytes = await fs.readFile(candidate);
+  await fs.writeFile(candidate, bytes.subarray(0, bytes.length - 20)); // Its header still reads as a square PNG.
+  await h.action(job, outfit, "approve", {}, 500);
+  await fs.writeFile(candidate, bytes);
+  const blocked = JSON.stringify({ ...saved, outfits: [...saved.outfits, { ...saved.outfits[0], id: "same-pair", garmentIds: outfit.garmentIds }] });
+  await fs.writeFile(manifest, blocked);
+  assert.match((await h.action(job, outfit, "approve", {}, 409)).error, /already saved/);
+  assert.equal(await fs.readFile(manifest, "utf8"), blocked);
+  await fs.writeFile(manifest, JSON.stringify(saved));
+  assert.equal((await h.request("GET", `${API}/jobs/${job.id}`)).outfits[0].status, "review");
+  await h.action(job, outfit, "approve", {});
+  assert.equal(JSON.parse(await fs.readFile(manifest, "utf8")).outfits.at(-1).id, outfit.id);
+});
+
 test("manifest commit survives job-save failure and blocks reject or paid retry", async (t) => {
   const h = await harness(t);
   const job = await h.settled((await h.create()).id);
