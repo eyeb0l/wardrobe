@@ -735,8 +735,8 @@ export function wardrobeImportApi(options = {}) {
       }
       if (job.internal) delete job.internal.garmentTelemetryAttemptId;
       Object.assign(stage, { status: "failed", error: error.message, updatedAt: new Date().toISOString() });
-      await saveJob(job);
       await finishGenerationAttempt(dataDir, attemptId, false, error);
+      await saveJob(job);
       return publicJob(job);
     }
     const name = `garment-${stage.attempts}-cleanup-${randomUUID()}.png`;
@@ -753,8 +753,8 @@ export function wardrobeImportApi(options = {}) {
         cleanupTolerance: cleaned.tolerance, cleanupRecipe: CHROMA_CLEANUP_RECIPE,
         cleanupDiagnostics: cleaned.diagnostics, cleanupAssetDiagnostics: cleaned.diagnostics, cleanupAttempts: cleaned.attempts,
         cleanupNeedsReview: !cleaned.diagnostics.clean, updatedAt: new Date().toISOString() });
-    await saveJob(job);
     await finishGenerationAttempt(dataDir, attemptId, true);
+    await saveJob(job);
     return publicJob(job);
   }
 
