@@ -12,40 +12,21 @@ import { marksFor, PhotoMarkup } from "./photo-markup.jsx";
 import { FavouriteButton, OutfitActivity, WearSummary } from "./outfit-activity.jsx";
 import { inLaundry } from "../shared/garment-availability.mjs";
 import { formatWearDate, wearSummary } from "../shared/outfit-activity.mjs";
-import { OutfitPlans, PlanChooser, usePlanningDays } from "./outfit-plans.jsx";
+import { OutfitPlans, PlanChooser } from "./outfit-plans.jsx";
+import { usePlanningDays } from "./planning-days.mjs";
 import { OutfitShortlist } from "./outfit-shortlist.jsx";
 import { OutfitVariation } from "./outfit-variation.jsx";
-import { OutfitWeather, WeatherBackfill, WeatherLocationForm, WeatherPanel } from "./outfit-weather.jsx";
+import { outfitRequest as request, OutfitWeather, WeatherBackfill, WeatherLocationForm, WeatherPanel } from "./outfit-weather.jsx";
+import { trapDialogTab } from "./import-flow.jsx";
 import { useWeather } from "./weather.mjs";
 import { weatherRangeText } from "../shared/outfit-weather.mjs";
 import { matchesOccasion, occasionOptions } from "../shared/outfit-occasions.mjs";
 import "./outfit-view.css";
 
 const API = "/api/outfits";
-const EMPTY_ITEMS = [];
 const running = (job) => ["planning", "generating"].includes(job.status) || job.outfits?.some((outfit) => ["planned", "generating"].includes(outfit.status));
 const needsAttention = (job) => running(job) || job.status === "failed" || job.outfits?.some((outfit) => ["review", "failed"].includes(outfit.status));
 const occasionText = (outfit) => (outfit.occasion || []).map((value) => value.replaceAll("-", " ")).join(" · ");
-
-async function request(path, options = {}) {
-  const response = await fetch(path, {
-    cache: "no-store",
-    ...options,
-    headers: options.body ? { "Content-Type": "application/json", ...options.headers } : options.headers,
-  });
-  let result = null;
-  let unreadable = false;
-  try { result = await response.json(); }
-  catch { unreadable = true; }
-  if (!response.ok) {
-    const errorText = result && typeof result === "object" ? result.error : undefined;
-    throw Object.assign(new Error(uiErrorMessage(errorText, "The request could not be completed. Please try again.")), { status: response.status });
-  }
-  if (unreadable || !result || typeof result !== "object") {
-    throw new Error("The response could not be read. Please refresh and try again.");
-  }
-  return result;
-}
 
 function mergeJobs(current, incoming) {
   const byId = new Map(current.map((job) => [job.id, job]));
@@ -83,8 +64,6 @@ function Photo({ src, alt, className = "", priority = false, sizes = CARD_PHOTO_
 
 function OutfitModal({ title, className = "", onClose, children }) {
   const dialog = useRef(null);
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
   const titleId = useId();
 
   useEffect(() => {
@@ -104,16 +83,9 @@ function OutfitModal({ title, className = "", onClose, children }) {
     ref={dialog}
     className={`outfit-modal ${className}`}
     aria-labelledby={titleId}
-    onCancel={(event) => { event.preventDefault(); closeRef.current(); }}
-    onClick={(event) => { if (event.target === event.currentTarget) { const bounds = event.currentTarget.getBoundingClientRect(); if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeRef.current(); } }}
-    onKeyDown={(event) => {
-      if (event.key !== "Tab") return;
-      const focusable = [...event.currentTarget.querySelectorAll('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]')].filter((element) => element.getClientRects().length);
-      const first = focusable[0];
-      const last = focusable.at(-1);
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-    }}
+    onCancel={(event) => { event.preventDefault(); onClose(); }}
+    onClick={(event) => { if (event.target === event.currentTarget) { const bounds = event.currentTarget.getBoundingClientRect(); if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) onClose(); } }}
+    onKeyDown={trapDialogTab}
   >
     <header className="outfit-modal-heading">
       <h2 id={titleId}>{title}</h2>
@@ -371,7 +343,7 @@ function JobRow({ job, onOpen }) {
   </button>;
 }
 
-export function OutfitView({ collection, items = EMPTY_ITEMS, wardrobeLoading = false, wardrobeError = "", onRefreshWardrobe, onAvailabilityChange, availabilityBusy = false, active = true, generationRequest, onGenerationHandled }) {
+export function OutfitView({ collection, items, itemsById, wardrobeLoading = false, wardrobeError = "", onRefreshWardrobe, onAvailabilityChange, availabilityBusy = false, active = true, generationRequest, onGenerationHandled }) {
   const filterId = useId();
   const [favouritesOnly, setFavouritesOnly] = useState(false);
   const [garmentFilter, setGarmentFilter] = useState("");
@@ -416,7 +388,6 @@ export function OutfitView({ collection, items = EMPTY_ITEMS, wardrobeLoading = 
   const resources = useRef(null);
   const wardrobeFingerprint = useMemo(() => JSON.stringify(items.map(({ id, part, image, revision }) => [id, part, image, revision])), [items]);
   const previousWardrobe = useRef(wardrobeFingerprint);
-  const itemsById = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
   const fingerprint = useMemo(() => discoveryFingerprint(outfits, items), [outfits, items]);
   const currentDiscovery = discoveryConfig?.ready && discoveryResult?.fingerprint === fingerprint ? discoveryResult : null;
   const occasions = occasionOptions(outfits, occasionFilter);

@@ -14,6 +14,15 @@ import { marksFor, PhotoMarkup } from "./photo-markup.jsx";
 import { ImageCompare } from "./image-compare.jsx";
 import "./import-flow.css";
 
+export function trapDialogTab(event) {
+  if (event.key !== "Tab") return;
+  const focusable = [...event.currentTarget.querySelectorAll('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]')].filter((element) => element.getClientRects().length);
+  const first = focusable[0];
+  const last = focusable.at(-1);
+  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+}
+
 const API = "/api/import/jobs";
 const ASSET_API = "/api/import/assets";
 const CONFIG_API = "/api/import/config";
@@ -476,18 +485,15 @@ export function WardrobeImportFlow({ onGarmentApproved, onModeledApproved, exter
       setJobs((current) => current
         .filter((job) => !missingIds.has(job.id))
         .map((job) => updates.get(job.id) || job));
-      setDrafts((current) => {
-        let changed = false;
-        const next = { ...current };
-        for (const id of missingIds) {
-          if (id in next) { delete next[id]; changed = true; }
-        }
-        for (const job of updates.values()) {
-          if (!next[job.id]) { next[job.id] = defaultDraft(job); changed = true; }
-        }
-        return changed ? next : current;
-      });
       if (missingIds.size) {
+        setDrafts((current) => {
+          let changed = false;
+          const next = { ...current };
+          for (const id of missingIds) {
+            if (id in next) { delete next[id]; changed = true; }
+          }
+          return changed ? next : current;
+        });
         setSelectedReviewId((current) => missingIds.has(current) ? null : current);
         setError(uiErrorMessage("Job not found"));
       }
@@ -548,12 +554,11 @@ export function WardrobeImportFlow({ onGarmentApproved, onModeledApproved, exter
     for (const upload of batch) {
       if (lifecycle !== uploadLifecycle.current) break;
       const { file, id } = upload;
-      let { previewUrl } = upload;
       try {
         setUploads((current) => current.map((item) => item.id === id ? { ...item, status: "Preparing image" } : item));
         const prepared = await prepareUploadImage(file);
         if (lifecycle !== uploadLifecycle.current) break;
-        previewUrl = URL.createObjectURL(prepared.blob);
+        const previewUrl = URL.createObjectURL(prepared.blob);
         uploadPreviews.current.add(previewUrl);
         const imageDataUrl = prepared.dataUrl;
         setUploads((current) => current.map((item) => item.id === id ? { ...item, previewUrl, status: "Uploading and checking image…" } : item));
@@ -852,14 +857,12 @@ export function WardrobeImportFlow({ onGarmentApproved, onModeledApproved, exter
   const reviewJob = selectedReviewJob || jobs.find((job) => reviewStageFor(job)) || jobs.find((job) => hasCleanupFailure(job)) || active;
   const reviewStage = reviewJob ? reviewStageFor(reviewJob) : null;
   const reviewStatus = reviewJob ? deriveStatus(reviewJob) : jobStatus;
-  const progress = 0;
   const hasImportActivity = Boolean(uploads.length || jobs.length || undetected.length || error || queueError || setupRequired || busyId === "website");
 
   return (
     <>
       <input ref={inputRef} type="file" accept={IMAGE_ACCEPT} aria-label="Choose wardrobe images" multiple hidden disabled={!setup?.ready || Boolean(busyId)} onChange={(event) => { submitFiles(event.target.files); event.target.value = ""; }} />
       <div className="import-drop-overlay" data-active={dragging && !setupRequired} aria-hidden={!dragging || setupRequired}><div className="import-drop-target is-over"><UploadSimple size={34} weight="light" /><h2>Drop clothing images here</h2><p>Add a product photo or a full outfit. You’ll review each item before saving it.</p></div></div>
-      {/* The launcher sits in the Wardrobe header and floats only while an import is under way. */}
       {traySlot ? createPortal(<aside className={`import-tray${hasImportActivity ? " is-expanded" : ""}`} aria-label="Wardrobe imports">
         <button className="import-tray__button" type="button" onClick={() => setOpen(true)} aria-label={setupRequired ? "Open setup instructions" : hasImportActivity ? "Open import progress" : "Add clothes"}>{activeStatus?.tone === "processing" ? <SpinnerGap size={19} className="import-spinner" /> : activeStatus?.tone === "error" ? <WarningCircle size={19} /> : readyCount ? <span>{readyCount}</span> : undetected.length ? <X size={18} /> : <Plus size={19} />}</button>
         <div className="import-tray__actions">{(uploads[0]?.previewUrl || (!uploads.length && active)) && <OptimizedImage className="import-tray__preview" sizes="80px" src={uploads[0]?.previewUrl || active?.stages?.garment?.assetUrl || active?.stages?.garment?.failedAssetUrl || active?.stages?.crop?.assetUrl || active?.originalAssetUrl} alt="" />}<span className="import-tray__label" role="status">{activeStatus?.text || "Add clothes"}</span>{!setupRequired && <button className="import-icon-button" type="button" disabled={Boolean(busyId)} onClick={() => inputRef.current?.click()} aria-label="Choose images"><UploadSimple size={17} /></button>}</div>
@@ -869,12 +872,7 @@ export function WardrobeImportFlow({ onGarmentApproved, onModeledApproved, exter
         onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }}
         onKeyDown={(event) => {
           if (event.key === "Escape") { event.stopPropagation(); return; }
-          if (event.key !== "Tab") return;
-          const controls = [...event.currentTarget.querySelectorAll('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]')].filter((element) => element.getClientRects().length);
-          const first = controls[0];
-          const last = controls.at(-1);
-          if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-          else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+          trapDialogTab(event);
         }}>
         <section ref={panelRef} className="import-popover">
           <header className="import-popover__header"><div><p className="import-popover__eyebrow">{reviewJob?.modeledReplacement ? "Modelled photo" : "Wardrobe import"}</p><h2 className="import-popover__title" id="import-title">{uploads.length ? activeStatus.text : reviewJob && hasCleanupFailure(reviewJob) ? "Review garment edges" : reviewJob?.stages?.modeled?.status === "ready" ? "Create a modelled photo" : readyCount ? `${readyCount} ready for review` : activeStatus?.tone === "error" ? "Import needs attention" : jobs.length ? "Preparing new pieces" : undetectedSummary?.text || "Add to your wardrobe"}</h2></div><button ref={closeRef} className="import-icon-button" type="button" onClick={() => setOpen(false)} aria-label="Close import progress"><X size={20} /></button></header>
@@ -891,7 +889,7 @@ export function WardrobeImportFlow({ onGarmentApproved, onModeledApproved, exter
           {uploads.length > 0 && <div className="import-upload-list" aria-label="Images being added" aria-busy="true">
             {uploads.map((upload) => <div className="import-upload" key={upload.id}>
               {upload.previewUrl ? <OptimizedImage className="import-upload__preview" src={upload.previewUrl} alt="" /> : <div className="import-upload__preview" aria-hidden="true" />}
-              <div className="import-upload__body"><p className="import-upload__name" title={upload.name}>{upload.name}</p><p className="import-card__detail" role="status">{upload.status}</p><div className="import-progress is-indeterminate" aria-hidden="true"><div className="import-progress__track"><div className="import-progress__bar" /></div></div></div>
+              <div className="import-upload__body"><p className="import-upload__name" title={upload.name}>{upload.name}</p><p className="import-card__detail" role="status">{upload.status}</p><div className="import-progress" aria-hidden="true"><div className="import-progress__track"><div className="import-progress__bar" /></div></div></div>
               <SpinnerGap size={20} className="import-spinner" aria-hidden="true" />
             </div>)}
           </div>}
@@ -899,7 +897,7 @@ export function WardrobeImportFlow({ onGarmentApproved, onModeledApproved, exter
           {openingModeled && <p className="import-card__detail" role="status"><SpinnerGap size={16} className="import-spinner" /> Opening modelled photo…</p>}
           {openingModeled ? null : !jobs.length ? uploads.length ? null : setupRequired ? <div className="import-drop-target import-setup-warning"><WarningCircle size={30} /><h2>Imports aren’t available yet</h2><p>{setup.error ? uiErrorMessage(setup.error, "Import settings couldn’t be loaded. Refresh to try again.") : !setup.hasModelReference ? "A reference photo is needed to create modelled photos. Add one in Setup & guide, then refresh." : "The image service needs attention before you can add clothes. Try refreshing in a moment."}</p><button className="import-button" type="button" onClick={refreshReferences}>Refresh</button>{onOpenSetup && <button className="import-button" type="button" onClick={() => { setOpen(false); onOpenSetup(); }}>Setup & guide</button>}</div> : <div className="import-drop-target"><UploadSimple size={28} /><h2>{undetected.length || error ? "Try another image" : "Choose or paste an image"}</h2><p>{undetected.length === 1 ? undetected[0].detail : undetected.length > 1 ? `${undetected.length} photos had no distinct wearable item detected. Retry any of them with Sol below or choose a clearer image.` : "We’ll isolate each clothing item, suggest its details, and hold everything for your approval."}</p><button className="import-button import-button--primary" disabled={!setup?.ready || Boolean(busyId)} onClick={() => inputRef.current?.click()}>Choose images</button></div> : (
             <>
-              <div className={`import-progress${reviewStatus?.tone !== "processing" ? " is-reviewing" : progress < 100 ? " is-indeterminate" : ""}`}><div className="import-progress__meta"><span>{reviewStatus?.text}</span><span>{jobs.length} {jobs.length === 1 ? "item" : "items"}</span></div>{reviewStatus?.tone === "processing" && <div className="import-progress__track"><div className="import-progress__bar" style={{ "--import-progress": `${progress}%` }} /></div>}</div>
+              <div className={`import-progress${reviewStatus?.tone !== "processing" ? " is-reviewing" : ""}`}><div className="import-progress__meta"><span>{reviewStatus?.text}</span><span>{jobs.length} {jobs.length === 1 ? "item" : "items"}</span></div>{reviewStatus?.tone === "processing" && <div className="import-progress__track"><div className="import-progress__bar" /></div>}</div>
               {reviewJob && reviewStage ? <ReviewEditor imageChecksReady={setup?.imageChecks?.ready} active={open} cleanupEditor={reviewStage === "garment" && reviewJob.stages.garment.cleanupSourceUrl && !reviewJob.stages.garment.cleanupMode?.startsWith("native-transparent-") ? <CleanupEditor active={open} key={reviewJob.id} job={reviewJob} tolerance={cleanupTolerances[reviewJob.id] ?? reviewJob.stages.garment.cleanupTolerance ?? 46} setTolerance={(tolerance) => setCleanupTolerances(current => ({ ...current, [reviewJob.id]: tolerance }))} busy={Boolean(busyId) || uploads.length > 0} onPreview={tolerance => performCleanup(reviewJob, "preview", tolerance)} onAccept={() => performCleanup(reviewJob, "accept")} /> : null} job={reviewJob} stage={reviewStage} references={setup?.modelReferences || []} selectedReference={referenceChoices[reviewJob.id] || reviewJob.modelReferenceId || "default"} setSelectedReference={(id) => setReferenceChoices((current) => ({ ...current, [reviewJob.id]: id }))} refreshReferences={refreshReferences} imageChoice={imageChoices[reviewJob.id] || (reviewJob.canUseOriginal ? "original" : "extract")} setImageChoice={(choice) => setImageChoices((current) => ({ ...current, [reviewJob.id]: choice }))} draft={drafts[reviewJob.id] || defaultDraft(reviewJob)} setDraft={(draft) => setDrafts((current) => ({ ...current, [reviewJob.id]: draft }))} regenPrompt={regenerationPrompts[`${reviewJob.id}:${reviewStage}`] || ""} setRegenPrompt={(prompt) => setRegenerationPrompts((current) => ({ ...current, [`${reviewJob.id}:${reviewStage}`]: prompt }))} busy={Boolean(busyId) || uploads.length > 0} onAction={(action, prompt, marked) => perform(reviewJob, reviewStage, action, prompt, marked)} detectionBusy={detectionBusyId === reviewJob.id} onDetectionAction={(action, body) => performDetection(reviewJob, action, body)} onUpload={(image) => uploadModeled(reviewJob, image)} onCroppingChange={handleCroppingChange} /> : reviewJob && hasCleanupFailure(reviewJob) ? <CleanupEditor active={open} key={reviewJob.id} job={reviewJob} tolerance={cleanupTolerances[reviewJob.id] ?? reviewJob.stages.garment.cleanupTolerance ?? 46} setTolerance={(tolerance) => setCleanupTolerances((current) => ({ ...current, [reviewJob.id]: tolerance }))} busy={Boolean(busyId) || uploads.length > 0} onPreview={(tolerance) => performCleanup(reviewJob, "preview", tolerance)} onAccept={() => performCleanup(reviewJob, "accept")} /> : null}
               <div className="import-card-list">{jobs.map((job) => { const status = deriveStatus(job); const itemName = drafts[job.id]?.name || job.metadata?.name || "New piece"; const failedStage = job.stages?.garment?.status === "failed" ? "garment" : job.stages?.modeled?.status === "failed" ? "modeled" : null; const cropLocked = croppingJobId === job.id; return <article className={`import-card is-${status.tone}${reviewJob?.id === job.id ? " is-selected" : ""}`} key={job.id}><OptimizedImage className="import-card__image" sizes="96px" src={job.stages?.garment?.assetUrl || job.stages?.garment?.failedAssetUrl || job.stages?.crop?.assetUrl || job.originalAssetUrl} alt="" /><div className="import-card__body"><h3 className="import-card__title">{itemName}</h3><p className="import-card__detail import-card__detail--status" data-tone={status.tone}>{status.tone === "error" ? uiErrorMessage(status.detail) : status.text}</p></div><div className="import-card__actions">{status.tone === "ready" && <button className="import-button import-card__review" onClick={() => selectReview(job.id)} aria-label={`Review ${itemName}`}>Review</button>}{failedStage && <><button className="import-button import-card__retry" disabled={Boolean(busyId) || uploads.length > 0 || cropLocked} onClick={() => perform(job, failedStage, "regenerate", "")}><ArrowCounterClockwise size={14} /> Retry</button><CopyPrompt prompt={job.stages[failedStage]?.generationPrompt} className="import-button" disabled={Boolean(busyId) || uploads.length > 0 || cropLocked} />{(failedStage === "modeled" || hasCleanupFailure(job)) && <button className="import-button" onClick={() => selectReview(job.id)}>Review</button>}</>}<button className="import-icon-button import-card__delete" disabled={Boolean(busyId) || uploads.length > 0} onClick={() => deleteJob(job)} aria-label={`Delete ${itemName} from import queue`}><Trash size={16} /></button></div></article>; })}</div>
               <div className="import-actions"><button className="import-button" disabled={Boolean(busyId)} onClick={() => inputRef.current?.click()}><Plus size={14} /> Add another</button></div>

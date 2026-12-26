@@ -227,7 +227,6 @@ export function useWeather(days) {
     location: state.location,
     loading: state.loading,
     error: state.error,
-    fetchedAt: state.forecast?.fetchedAt || null,
     days: days.map(date => byDate.get(date) || null),
     ready: Boolean(state.location && days.some(date => byDate.has(date))),
     setLocation,

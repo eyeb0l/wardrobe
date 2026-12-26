@@ -4,7 +4,6 @@
 .care-label-summary { min-width: 0; flex: 1 1 12rem; color: var(--muted); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .care-label-body { display: grid; gap: 14px; padding: 2px 0 18px; }
 .care-label-scan { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
-.care-label-scan button { display: inline-flex; align-items: center; gap: 8px; }
 .care-label-scan p, .care-label-status { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .care-label-status:empty { display: none; }
 .care-label-error { margin: 0; color: var(--accent); font-size: 13px; line-height: 1.5; }

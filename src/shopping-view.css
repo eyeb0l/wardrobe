@@ -31,7 +31,6 @@
 .shopping-purchase-title { margin: 0; font-size: 14px; font-weight: 560; line-height: 1.5; }
 .shopping-purchase .shopping-small { max-width: 320px; margin: 2px 0 0; }
 .shopping-purchase > button { flex-shrink: 0; }
-.shopping-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .shopping-upload { position: relative; display: grid; place-items: center; width: 100%; min-height: 320px; border: 1.5px dashed var(--line-strong); border-radius: var(--radius-m); background: var(--paper); overflow: hidden; transition: border-color 160ms ease, background-color 160ms ease; }
 .shopping-upload.has-image { display: block; min-height: 0; border: 0; padding: 0; background: transparent; }
 .shopping-upload-empty { padding: 35px 28px; text-align: center; }
@@ -82,7 +81,6 @@
 .shopping-disclosure { margin: 0 0 16px; }
 .shopping-primary { gap: 10px; padding-inline: 20px; }
 .shopping-text-button { min-height: 44px; }
-.shopping-page button:focus-visible, .shopping-page a:focus-visible, .shopping-page textarea:focus-visible, .shopping-page input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .shopping-page h2:focus { outline: none; }
 .shopping-error { margin: 14px 0; color: var(--accent); font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
 .shopping-upload-prompt { margin: 12px 0 0; }
@@ -138,7 +136,6 @@
 .shopping-gaps-toggle h2 { margin: 0; font-size: 16px; font-weight: 560; letter-spacing: -.005em; }
 .shopping-gaps-toggle svg { flex-shrink: 0; color: var(--muted); transition: transform 180ms ease; }
 .shopping-gaps details[open] > .shopping-gaps-toggle svg { transform: rotate(180deg); }
-.shopping-gaps-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .shopping-gaps-content { padding: 0 20px 22px; }
 .shopping-gaps-heading p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.6; }
 .shopping-gaps-heading button { flex-shrink: 0; }

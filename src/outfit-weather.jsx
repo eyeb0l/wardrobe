@@ -8,8 +8,12 @@ import './outfit-weather.css';
 const ICONS = { clear: Sun, partly: CloudSun, cloud: Cloud, fog: CloudFog, rain: CloudRain, snow: CloudSnow, storm: CloudLightning };
 export const WEATHER_DAY_LABELS = ['Today', 'Tomorrow'];
 
-async function post(path, body, signal) {
-  const response = await fetch(path, { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
+export async function outfitRequest(path, options = {}, unreadableMessage = 'The response could not be read. Please refresh and try again.') {
+  const response = await fetch(path, {
+    cache: 'no-store',
+    ...options,
+    headers: options.body ? { 'Content-Type': 'application/json', ...options.headers } : options.headers,
+  });
   let result = null;
   let unreadable = false;
   try { result = await response.json(); }
@@ -19,10 +23,12 @@ async function post(path, body, signal) {
     throw Object.assign(new Error(uiErrorMessage(errorText, 'The request could not be completed. Please try again.')), { status: response.status });
   }
   if (unreadable || !result || typeof result !== 'object') {
-    throw Object.assign(new Error('The weather response could not be read. Please refresh and try again.'), { uncertain: true });
+    throw Object.assign(new Error(unreadableMessage), { uncertain: true });
   }
   return result;
 }
+
+const post = (path, body, signal) => outfitRequest(path, { method: 'POST', body: JSON.stringify(body), signal }, 'The weather response could not be read. Please refresh and try again.');
 
 function WeatherDay({ label, day, loading }) {
   if (!day) return <div className="outfit-weather-day"><span className="outfit-weather-day-name">{label}</span><span className="outfit-weather-meta">{loading ? 'Loading forecast…' : 'Forecast unavailable'}</span></div>;
@@ -118,7 +124,6 @@ export function compactWeatherReason(fit) {
 }
 
 export function WeatherFitLine({ fit, label, compact = false }) {
-  if (!fit) return null;
   if (fit.level === 'unknown') return <p className="outfit-weather-fit unknown">{label ? `${label}: ` : ''}No weather details for this look yet.</p>;
   const compactReason = compact ? compactWeatherReason(fit) : '';
   return <p className={`outfit-weather-fit ${fit.level}`}><strong>{label ? `${label}: ` : ''}{fit.summary}.</strong>{compact ? (compactReason ? keepRanges(` ${compactReason}`) : '') : (fit.reasons.length ? ` ${fit.reasons.join(' ')}` : '')}</p>;

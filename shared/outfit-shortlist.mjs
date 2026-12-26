@@ -34,8 +34,7 @@ function combinationKey(outfit, itemsById) {
 export function readySavedLooks(outfits, itemsById, { garmentId = '', occasion = '', failedImages = new Set() } = {}) {
   return outfits.filter(outfit => outfit.status === 'accepted' && outfit.image && !failedImages.has(outfit.image) && outfit.garmentIds?.length
     && (!garmentId || outfit.garmentIds.includes(garmentId)) && matchesOccasion(outfit, occasion)
-    && !outfit.garmentIds.some(id => inLaundry(itemsById.get(id)))
-    && outfit.garmentIds.every(id => { const item = itemsById.get(id); return item?.image && !failedImages.has(item.image) && !item.hidden && !item.deleted; }));
+    && outfit.garmentIds.every(id => { const item = itemsById.get(id); return item?.image && !inLaundry(item) && !failedImages.has(item.image) && !item.hidden && !item.deleted; }));
 }
 
 export function outfitShortlist(outfits, itemsById, { occasion = '', mode = 'recent', today = localDate(), garmentWears = [], failedImages = new Set(), weatherDay = null } = {}) {

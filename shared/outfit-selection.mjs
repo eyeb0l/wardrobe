@@ -1,5 +1,4 @@
-// The garment rules every saved outfit follows, shared by the app's generation
-// API and the reviewed save helper used by the generate-outfits skill.
+// Generation, prompt rendering and reviewed saves share these rules. Worn looks can use a dress.
 
 export const OUTFIT_PARTS = ["upperbody", "lowerbody", "wholebody_up", "shoes", "accessories_up"];
 const BASE_PARTS = ["upperbody", "lowerbody"];

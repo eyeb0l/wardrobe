@@ -42,13 +42,13 @@ export const CARE_FIELDS = [
 export const CARE_NOTES_LIMIT = 500;
 const fail = message => Object.assign(new Error(message), { status: 400 });
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
-const fields = new Map(CARE_FIELDS.map(field => [field.key, field]));
+const fieldKeys = new Set(CARE_FIELDS.map(field => field.key));
 
 // Returns a stored care record, or null when nothing is recorded. Older
 // records have no care field; empty selections never create one.
 export function normalizeCare(value) {
   if (value === null || value === undefined) return null;
-  if (!object(value) || Object.keys(value).some(key => key !== 'notes' && !fields.has(key))) throw fail('Invalid care label details.');
+  if (!object(value) || Object.keys(value).some(key => key !== 'notes' && !fieldKeys.has(key))) throw fail('Invalid care label details.');
   const care = {};
   for (const { key, label, options } of CARE_FIELDS) {
     const choice = value[key];
@@ -64,14 +64,10 @@ export function normalizeCare(value) {
   return Object.keys(care).length ? care : null;
 }
 
-export function careLabel(key, choice) {
-  return fields.get(key)?.options.find(([id]) => id === choice)?.[1] || null;
-}
-
 // One short line per recorded instruction, in label order.
 export function careSummary(care) {
   if (!object(care)) return [];
-  return CARE_FIELDS.map(({ key }) => careLabel(key, care[key])).filter(Boolean);
+  return CARE_FIELDS.map(({ key, options }) => options.find(([id]) => id === care[key])?.[1]).filter(Boolean);
 }
 
 export const sameCare = (a, b) => JSON.stringify(normalizeCareSafe(a)) === JSON.stringify(normalizeCareSafe(b));

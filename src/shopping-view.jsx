@@ -64,8 +64,6 @@ function WardrobeGaps({ wardrobeItems, fingerprint, itemsById, loading, wardrobe
   useEffect(() => {
     // An inventory edit invalidates any in-flight comparison, including changes
     // made in the Wardrobe tab while Shopping remains mounted but hidden.
-    controller.current?.abort();
-    controller.current = null;
     setBusy(false);
     setError("");
     onBusyChange(false);
@@ -310,15 +308,20 @@ export function ShoppingView({ items = EMPTY_ITEMS, loading = false, wardrobeErr
     comparedWardrobe.current = null;
   }, []);
 
-  const chooseFile = useCallback(async (file) => {
-    if (!file || submitting.current) return;
-    const version = ++prepareVersion.current;
+  const cancelImport = useCallback(() => {
+    prepareVersion.current += 1;
     importController.current?.abort();
     importController.current = null;
     setImporting(false);
+    setImageError("");
+  }, []);
+
+  const chooseFile = useCallback(async (file) => {
+    if (!file || submitting.current) return;
+    cancelImport();
+    const version = prepareVersion.current;
     clearAnalysis();
     setPrepared(null);
-    setImageError("");
     setPreparing(true);
     try {
       const image = await prepareShoppingImage(file);
@@ -329,15 +332,7 @@ export function ShoppingView({ items = EMPTY_ITEMS, loading = false, wardrobeErr
     } finally {
       if (mounted.current && version === prepareVersion.current) setPreparing(false);
     }
-  }, [clearAnalysis]);
-
-  const cancelImport = () => {
-    prepareVersion.current += 1;
-    importController.current?.abort();
-    importController.current = null;
-    setImporting(false);
-    setImageError("");
-  };
+  }, [cancelImport, clearAnalysis]);
 
   const importWebsite = async () => {
     if (submitting.current || findingGaps || tryingOn || importController.current || !websiteUrl.trim()) return;
@@ -415,14 +410,10 @@ export function ShoppingView({ items = EMPTY_ITEMS, loading = false, wardrobeErr
   const removeImage = () => {
     if (submitting.current) return;
     focusImageChooser.current = true;
-    prepareVersion.current += 1;
-    importController.current?.abort();
-    importController.current = null;
-    setImporting(false);
+    cancelImport();
     clearAnalysis();
     setPrepared(null);
     setPreparing(false);
-    setImageError("");
     if (fileInput.current) fileInput.current.value = "";
   };
 
@@ -599,7 +590,7 @@ export function ShoppingView({ items = EMPTY_ITEMS, loading = false, wardrobeErr
           {prepared?.websiteSource ? <section className="shopping-product-source" aria-labelledby={`${id}-source-title`} aria-live="polite">
             <p className="shopping-small shopping-source-label">Imported from a product page</p>
             <h3 id={`${id}-source-title`}>{prepared.websiteSource.name}</h3>
-            <a className="shopping-source-link" href={prepared.websiteSource.url} target="_blank" rel="noopener noreferrer">{prepared.websiteSource.url}<span className="shopping-sr-only"> (opens in a new tab)</span></a>
+            <a className="shopping-source-link" href={prepared.websiteSource.url} target="_blank" rel="noopener noreferrer">{prepared.websiteSource.url}<span className="visually-hidden"> (opens in a new tab)</span></a>
             {[prepared.websiteSource.brand, prepared.websiteSource.material, prepared.websiteSource.color].some(Boolean) ? <dl className="shopping-source-details">{[["Brand", prepared.websiteSource.brand], ["Material", prepared.websiteSource.material], ["Colour", prepared.websiteSource.color]].filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl> : null}
             {prepared.websiteSource.description ? <p className="shopping-source-description">{prepared.websiteSource.description}</p> : null}
             <p className="shopping-small shopping-source-check">Check the photo matches the product and colour you intended before checking this piece.</p>

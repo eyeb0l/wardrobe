@@ -8,18 +8,7 @@ The manual difficult-detection retry uses `gpt-6.1-sol` at medium reasoning effo
 
 Set overrides in local `.env` and restart Vite. Hosted configuration uses production environment variables; follow [HOSTING.md](HOSTING.md) when changing a deployment.
 
-| Variable | Default / precedence |
-| --- | --- |
-| `OPENAI_DETECTION_MODEL` | `gpt-6.1-terra`; import clothing detection |
-| `OPENAI_VISION_MODEL` | `gpt-6-luna`; scene planning, outfit curation, accessories and shopping assessment. Does not affect detection |
-| `OPENAI_IMAGE_MODEL` | Unset; when set, replaces both defaults below. A deployment that sets it stays on that model until it also sets the stage overrides |
-| `OPENAI_GARMENT_MODEL` | `gpt-image-2.5-sunburst`; cutouts. Overrides `OPENAI_IMAGE_MODEL` |
-| `OPENAI_MODELED_MODEL` | `gpt-image-2.6-sunburst`; modelled photos and outfits. Overrides `OPENAI_IMAGE_MODEL` |
-| `OPENAI_IMAGE_QUALITY` | `high` for both image stages |
-| `OPENAI_IMAGE_COMPLEXITY` | Unset (model default). Sent only to GPT Image 2.6 models, because 2.5 rejects the field |
-| `OPENAI_GARMENT_COMPLEXITY` | Overrides `OPENAI_IMAGE_COMPLEXITY` for cutouts |
-| `OPENAI_MODELED_COMPLEXITY` | Overrides `OPENAI_IMAGE_COMPLEXITY` for modelled photos |
-| `OPENAI_MARKUP_COMPLEXITY` | `low`; marked edits on GPT Image 2.6. Does not inherit `OPENAI_IMAGE_COMPLEXITY` |
+See [CONFIGURATION.md](CONFIGURATION.md#environment-variables) for the full list of model environment variables, defaults, and override precedence.
 
 ## API compatibility
 
