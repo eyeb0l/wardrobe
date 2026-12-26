@@ -50,14 +50,14 @@ test('only groups in use are listed, and the current selection is kept', () => {
 });
 
 test('filtering matches any tag in the group and never changes the saved tags', () => {
-  const outfit = look('dressy', 'autumn-winter');
+  const outfit = look('autumn-winter', 'dressy', 'dark-tonal');
   assert.ok(matchesOccasion(outfit, 'evening'));
   assert.ok(matchesOccasion(outfit, ''));
   assert.ok(!matchesOccasion(outfit, 'casual'));
   assert.ok(!matchesOccasion(outfit, 'autumn-winter'));
   assert.ok(!matchesOccasion({}, 'casual'));
   assert.ok(matchesOccasion({}, ''));
-  assert.deepEqual(outfit.occasion, ['dressy', 'autumn-winter']);
+  assert.deepEqual(outfit.occasion, ['autumn-winter', 'dressy', 'dark-tonal']);
 });
 
 test('save suggestions offer standard tags and specific occasions, not every old spelling', () => {

@@ -64,7 +64,8 @@ test("manifest validates consumed row types and IDs before callers can mutate", 
     const value = manifest();
     value.outfits[0].status = status;
     if (status !== "accepted") value.outfits[0].image = null;
-    assert.deepEqual(validateManifest(value), value);
+    const before = structuredClone(value);
+    assert.deepEqual(validateManifest(value), before);
   }
 });
 
@@ -161,7 +162,8 @@ test("job validation accepts valid references without requiring assets to exist"
   value.outfits[0].internal.previousImage = "deleted-previous.png";
   value.outfits[0].internal.extra = { version: 3 };
   value.outfits[0].internal.history[0].providerDetails = { keep: true };
-  assert.deepEqual(validateJob(value, id), { ...value, version: 1 });
+  const before = structuredClone(value);
+  assert.deepEqual(validateJob(value, id), { ...before, version: 1 });
 });
 
 test("image publication is idempotent and never overwrites existing files or symlinks", async (t) => {

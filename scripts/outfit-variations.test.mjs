@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
@@ -11,6 +11,9 @@ const save = (h, extra = {}) => h.request('POST', `${API}/original-1/variations`
 const photo = (h, saved, extra = {}, status = 202) => h.request('POST', `${API}/${saved.id}/photo`, { requestId: randomUUID(), modelReferenceId: 'default', ...extra }, status);
 // Lists also name each image's current version; records returned by a write do not.
 const collection = async h => (await h.request('GET', API)).outfits.map(({ imageVersions, ...outfit }) => outfit);
+// A digest keeps a mismatch readable; diffing whole pixel buffers takes minutes.
+const pixels = async image => createHash('sha256').update(await sharp(image).raw().toBuffer()).digest('hex');
+const colourAt = async (image, left, top) => `#${(await sharp(image).extract({ left, top, width: 1, height: 1 }).removeAlpha().raw().toBuffer()).toString('hex')}`;
 
 test('variations save real cutouts without AI, allow existing combinations, deduplicate retries and persist independently', async t => {
   const h = await harness(t, { env: { OPENAI_API_KEY: '' } });
@@ -27,7 +30,9 @@ test('variations save real cutouts without AI, allow existing combinations, dedu
   const image = await h.request('GET', saved.image);
   const meta = await sharp(image).metadata();
   assert.equal(meta.width, 1024); assert.equal(meta.height, 1024);
-  assert.notDeepEqual(image, h.output);
+  const colourOf = id => h.items.find(item => item.id === id).color;
+  assert.equal(await colourAt(image, 262, 512), colourOf('top-2'), 'the replacement top fills the left column');
+  assert.equal(await colourAt(image, 762, 512), colourOf('bottom-1'), 'the kept bottom fills the right column');
   assert.deepEqual(await h.request('POST', `${API}/original-1/variations`, input), saved);
   await h.request('POST', `${API}/original-1/variations`, { ...input, name: 'Different' }, 409);
   await h.restart();
@@ -72,9 +77,10 @@ test('optional photo uses exact replacement cutouts, survives restart and reject
   assert.equal(review.status, 'review');
   assert.deepEqual(review.outfits[0].garmentIds, saved.garmentIds);
   assert.deepEqual(h.requests.map(r => r.kind), ['edit']);
-  const names = h.requests[0].images.map(i => i.name);
-  assert.ok(names.some(n => n.includes('top-2'))); assert.ok(!names.some(n => n.includes('top-1')));
-  await photo(h, saved, { requestId });
+  const { images } = h.requests[0];
+  assert.deepEqual(images.map(i => i.name), ['identity.png', 'upperbody-top-2.png', 'lowerbody-bottom-1.png']);
+  assert.equal(await pixels(images[1].bytes), await pixels(h.bytesById.get('top-2')));
+  assert.equal((await photo(h, saved, { requestId })).id, job.id, 'a replay returns the same generation');
   await photo(h, saved, {}, 409);
   assert.equal(h.requests.length, 1);
   await h.restart();
@@ -138,7 +144,8 @@ test('replacing shoes keeps the same base pair and does not exhaust another gene
   const h = await harness(t);
   const source = { ...h.originals[0], garmentIds: ['top-1', 'bottom-1', 'shoe-1'] };
   await writeFile(path.join(h.dataDir, 'outfits.json'), JSON.stringify({ version: 1, outfits: [source, ...h.originals.slice(1)] }));
-  await writeFile(path.join(h.dataDir, 'imported', 'shoe-2.png'), h.output);
+  const otherShoes = await h.image('#224466');
+  await writeFile(path.join(h.dataDir, 'imported', 'shoe-2.png'), otherShoes);
   await writeFile(path.join(h.dataDir, 'library.json'), JSON.stringify([...h.items, { id: 'shoe-2', name: 'Other shoes', part: 'shoes', image: '/api/import/library/shoe-2.png' }]));
   const before = await h.request('GET', `${API}/config`);
   const saved = await h.request('POST', `${API}/original-1/variations`, body(source, { replacedGarmentId: 'shoe-1', replacementGarmentId: 'shoe-2' }));
@@ -146,8 +153,9 @@ test('replacing shoes keeps the same base pair and does not exhaust another gene
   assert.equal((await h.request('GET', `${API}/config`)).availableCombinations, before.availableCombinations);
   const job = await photo(h, saved);
   assert.equal((await h.settled(job.id)).status, 'review');
-  assert.ok(h.requests[0].images.some(image => image.name.includes('shoe-2')));
-  assert.ok(!h.requests[0].images.some(image => image.name.includes('shoe-1')));
+  const { images } = h.requests[0];
+  assert.deepEqual(images.map(i => i.name), ['identity.png', 'upperbody-top-1.png', 'lowerbody-bottom-1.png', 'shoes-shoe-2.png']);
+  assert.equal(await pixels(images[3].bytes), await pixels(otherShoes));
 });
 
 test('request identities normalize UUID case and a rejected old photo cannot compete with a newer photo', async t => {

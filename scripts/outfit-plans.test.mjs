@@ -41,13 +41,19 @@ test('stale concurrent writes and stale confirmations cannot replace a plan or l
   const current = await h.request('GET', API);
   const first = await h.request('POST', `${API}/plans`, body(today, current.plansRevision));
   const replaced = await h.request('POST', `${API}/plans`, body(today, first.plansRevision, 'original-2'));
-  await h.request('POST', `${API}/original-1/wears`, { date: today, planDate: today, plansRevision: first.plansRevision }, 409);
+  // The old revision is refused for the look it named and for the look now planned.
+  for (const look of ['original-1', 'original-2']) {
+    await h.request('POST', `${API}/${look}/wears`, { date: today, planDate: today, plansRevision: first.plansRevision }, 409);
+  }
   await h.request('POST', `${API}/original-1/wears`, { date: today, planDate: today, plansRevision: replaced.plansRevision }, 409);
   const wear = { date: today, planDate: today, plansRevision: replaced.plansRevision };
   const saved = await h.request('POST', `${API}/original-2/wears`, wear);
   assert.equal((await h.request('POST', `${API}/original-2/wears`, wear)).wearHistory.length, 1);
-  await h.request('POST', `${API}/original-2/wears/${saved.wearHistory[0].id}/remove`, {});
-  assert.deepEqual((await h.request('GET', API)).plans, replaced.plans);
+  const undone = await h.request('POST', `${API}/original-2/wears/${saved.wearHistory[0].id}/remove`, {});
+  assert.deepEqual(undone.wearHistory, []);
+  const unconfirmed = await h.request('GET', API);
+  assert.deepEqual(unconfirmed.plans, replaced.plans);
+  assert.deepEqual(unconfirmed.outfits.find(o => o.id === 'original-2').wearHistory, []);
   await h.request('POST', `${API}/original-2/wears`, wear);
   await h.request('POST', `${API}/plans`, body(today, replaced.plansRevision, null));
   assert.equal((await h.request('GET', API)).outfits.find(o => o.id === 'original-2').wearHistory.length, 1);
@@ -80,7 +86,7 @@ test('plan calendar handles month/year boundaries; invalid stored plans fail clo
   assert.deepEqual(planningDays(new Date(2026, 11, 31, 23, 59)), ['2026-12-31', '2027-01-01']);
   assert.deepEqual(planningDays(new Date(2024, 1, 28)), ['2024-02-28', '2024-02-29']);
   for (const outfitPlans of [null, [{ date: '2026-02-30', outfitId: 'look' }], [{ date: '2026-10-22', outfitId: 'look' }, { date: '2026-10-22', outfitId: 'other' }]]) {
-    assert.throws(() => validateManifest({ version: 1, outfits: [], outfitPlans }));
+    assert.throws(() => validateManifest({ version: 1, outfits: [], outfitPlans }), { status: 503, message: /collection\.outfitPlans\./ });
   }
-  assert.throws(() => validateManifest({ version: 1, outfits: [], outfitPlansRevision: 'bad' }));
+  assert.throws(() => validateManifest({ version: 1, outfits: [], outfitPlansRevision: 'bad' }), { status: 503, message: /collection\.outfitPlansRevision\./ });
 });

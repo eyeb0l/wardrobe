@@ -30,6 +30,8 @@ async function setup(t, options = {}) {
   return { ...h, calls, charges, request, get plugin() { return plugin; }, config: () => h.requestPlugin(plugin, "GET", `${API}/config`), restart: async () => { plugin = make(); await plugin.configResolved({ root: h.root }); } };
 }
 
+const sentImages = (body) => body.input[0].content.filter((item) => item.type === "input_image").map((item) => item.image_url);
+
 test("image-aware discovery survives hosted instances, counts dispatches and invalidates edits", async (t) => {
   const h = await setup(t);
   const reads = [];
@@ -45,7 +47,8 @@ test("image-aware discovery survives hosted instances, counts dispatches and inv
   assert.match(sent, /data:image\/jpeg;base64/);
   assert.doesNotMatch(sent, /\/api\/import|model-reference|fake-test-key/);
   assert.equal(decisionMetadata(h.calls[0]).candidates[0].garments[0].category, "top");
-  assert.ok(reads.length > 0);
+  for (const file of ["outfit-images/original-1.png", "imported/top-1.png"]) assert.ok(reads.some((read) => String(read).endsWith(path.normalize(file))), file);
+  for (const call of h.calls) assert.deepEqual([sentImages(call).length, new Set(sentImages(call)).size], [3, 3], "the saved photo, top and bottom are each sent once");
   await h.restart();
   assert.equal((await h.request()).cached, true);
   assert.equal(h.calls.length, 6);
@@ -57,7 +60,7 @@ test("image-aware discovery survives hosted instances, counts dispatches and inv
   await fs.writeFile(path.join(h.dataDir, "library.json"), JSON.stringify(changed));
   const filtered = await h.request();
   assert.equal(filtered.candidateCount, 2);
-  assert.ok(filtered.rankedIds.every((id) => ["original-5", "original-6"].includes(id)));
+  assert.deepEqual([...filtered.rankedIds].sort(), ["original-5", "original-6"]);
   assert.equal(await fs.readFile(path.join(h.dataDir, "outfits.json"), "utf8"), before);
 });
 
@@ -65,7 +68,7 @@ test("swaps only propose owned alternatives in the chosen category and keep the 
   const h = await setup(t);
   const result = await h.request("swaps", { brief: "Less formal", outfitId: "original-1", garmentId: "top-1" });
   assert.equal(result.candidateCount, 5);
-  assert.ok(result.rankedIds.every((id) => /^top-[2-6]$/.test(id)));
+  assert.deepEqual([...result.rankedIds].sort(), ["top-2", "top-3", "top-4", "top-5", "top-6"]);
   assert.deepEqual(decisionMetadata(h.calls[0]).context.fixedPieces.map(({ id }) => id), ["bottom-1"]);
   assert.equal(decisionMetadata(h.calls[0]).context.original.id, "top-1");
   await h.request("swaps", { brief: "Dinner", outfitId: "not-saved", garmentId: "top-1" }, 409);
@@ -88,7 +91,7 @@ test("deletions during an in-flight search never publish stale recommendations",
   assert.equal(fresh.candidateCount, 2);
 });
 
-test("empty inventory, unknown evidence and weak matches have explicit empty results", async (t) => {
+test("empty inventory and unknown evidence have explicit empty results", async (t) => {
   const h = await setup(t, { fetch: async (body) => {
     const value = decisionsResponse(body);
     for (const answer of value.answers) {
@@ -110,7 +113,8 @@ test("feature gates, origins, methods and input limits are enforced before paid 
   await h.request("rank", { brief: "Dinner" }, 415, { "content-type": "text/plain" });
   for (const body of [[], null, "not json", { brief: "" }, { brief: "x".repeat(501) }]) await h.request("rank", body, 400);
   await h.request("rank", { brief: "x".repeat(5000) }, 413);
-  assert.equal(h.calls.length, 0);
+  await h.requestPlugin(h.plugin, "GET", `${API}/rank`, undefined, 405);
+  assert.deepEqual([h.calls.length, h.charges.length], [0, 0]);
   const disabled = await setup(t, { env: { WARDROBE_DECISIONS_ENABLED: "0" } });
   assert.deepEqual(await disabled.config(), { enabled: false, ready: false });
   await disabled.request("rank", { brief: "Dinner" }, 503);

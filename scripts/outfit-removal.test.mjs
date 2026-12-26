@@ -162,8 +162,11 @@ test('a saved look can be renamed and its description edited, but not from a sta
   assert.equal(edited.garmentIds.join(), original.garmentIds.join());
   const before = await readFile(file, 'utf8');
   // A second device still showing the old text is refused rather than overwriting.
-  await h.request('POST', `${API}/original-1/details`, { name: 'Other name', reason: 'Other', expected }, 409);
+  // One outdated field is enough.
   const current = { name: edited.name, reason: edited.reason };
+  for (const stale of [expected, { ...current, reason: expected.reason }, { ...current, name: expected.name }]) {
+    await h.request('POST', `${API}/original-1/details`, { name: 'Other name', reason: 'Other', expected: stale }, 409);
+  }
   for (const body of [{ name: '', reason: 'x' }, { name: '   ', reason: 'x' }, { name: 'x'.repeat(121), reason: 'x' }, { name: 'x', reason: 'x'.repeat(601) }, { name: 'x', reason: null }]) {
     await h.request('POST', `${API}/original-1/details`, { ...body, expected: current }, 400);
   }

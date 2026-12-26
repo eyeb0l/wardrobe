@@ -51,6 +51,7 @@ test("hosted activity persists across fresh writers and read-only instances with
   const reader = await h.makePlugin({ readOnly: true });
   const result = (await h.request(reader, "GET", API)).outfits.find(outfit => outfit.id === "original-1");
   assert.equal(result.favourite, true);
+  assert.deepEqual(result.wearHistory.map(({ date, garmentIds }) => ({ date, garmentIds })), [{ date: "2026-01-04", garmentIds: h.originals[0].garmentIds }]);
   assert.deepEqual(result.wearHistory, saved.wearHistory);
   await h.request(reader, "POST", `${API}/original-1/favourite`, { favourite: false }, 409);
   assert.deepEqual(h.scheduled, []);
@@ -64,10 +65,11 @@ test("hosted scheduling finishes before acceptance and never starts background g
   const scheduling = new Promise((resolve) => { reached = resolve; });
   const h = await hostedHarness(t, { scheduleTask: async () => { reached(); await gate; } });
   const plugin = await h.makePlugin();
-  let completed = false;
-  const pending = h.create(plugin).then((value) => { completed = true; return value; });
+  const pending = h.create(plugin);
   await scheduling;
-  assert.equal(completed, false, "the response waits for durable task scheduling");
+  // A full event-loop turn gives an early response time to arrive.
+  const waiting = new Promise((resolve) => setImmediate(resolve, "waiting"));
+  assert.equal(await Promise.race([pending, waiting]), "waiting", "the response waits for durable task scheduling");
   assert.deepEqual(h.requests, []);
   release();
   const job = await pending;
@@ -397,7 +399,9 @@ test("hosted variation and optional exact-piece photo persist through fresh inst
   const review = await h.request(plugin, "GET", `${API}/jobs/${job.id}`);
   assert.equal(review.outfits[0].status, "review");
   assert.deepEqual(review.outfits[0].garmentIds, saved.garmentIds);
-  await h.request(plugin, "POST", `${API}/${saved.id}/photo`, request, 202);
+  const replayed = await h.request(plugin, "POST", `${API}/${saved.id}/photo`, request, 202);
+  assert.equal(replayed.id, job.id);
+  assert.equal(h.scheduled.length, 1, "a replay after review schedules nothing");
   assert.deepEqual(h.requests, ["image"]);
   await h.request(plugin, "POST", `${API}/${saved.id}/favourite`, { favourite: true });
   await h.request(plugin, "POST", `${API}/jobs/${job.id}/outfits/${review.outfits[0].id}/approve`, {});
