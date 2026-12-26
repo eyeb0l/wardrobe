@@ -38,8 +38,8 @@ test('CLI analysis gives the right signed effect and interval for uniform wins, 
     assert.equal(result.completeTaskCoverage, true); assert.equal(result.bootstrap.draws, 10000);
     close(result.differences.acceptance, effect);
     close(result.differences.quality, effect * 100);
-    for (const endpoint of result.differences.acceptance95) close(endpoint, effect);
-    for (const endpoint of result.differences.quality95) close(endpoint, effect * 100);
+    assert.deepEqual(result.differences.acceptance95, [effect, effect]);
+    assert.deepEqual(result.differences.quality95, [effect * 100, effect * 100]);
   }
 });
 
@@ -60,7 +60,7 @@ test('CLI averages repeat results within cases and excludes unilateral attempts 
   cases.push(second);
   const rows = [
     row(first, 'luna-medium', 1, false), row(first, 'sol-low', 1, true),
-    row(first, 'luna-medium', 2, false), row(first, 'sol-low', 2, true),
+    row(first, 'luna-medium', 2, true), row(first, 'sol-low', 2, false),
     row(second, 'luna-medium', 1, true), row(second, 'sol-low', 1, false),
     // No challenger repeat 2 exists: this failed baseline must not influence a paired comparison.
     row(second, 'luna-medium', 2, false),
@@ -68,15 +68,15 @@ test('CLI averages repeat results within cases and excludes unilateral attempts 
   ];
   const result = await analyze(t, cases, rows);
   assert.equal(result.matchedCases, 6); assert.equal(result.matchedCalls, 14);
-  close(result.caseBalanced.baselineAcceptance, .825);
-  close(result.caseBalanced.challengerAcceptance, .825);
-  close(result.caseBalanced.baselineQuality, 69.5);
-  close(result.caseBalanced.challengerQuality, 69.5);
-  close(result.differences.acceptance, 0);
+  close(result.caseBalanced.baselineAcceptance, .9125);
+  close(result.caseBalanced.challengerAcceptance, .7375);
+  close(result.caseBalanced.baselineQuality, 78.25);
+  close(result.caseBalanced.challengerQuality, 60.75);
+  close(result.differences.acceptance, -.175);
   assert.deepEqual(result.cases.find(c => c.id === second.id).repeats, [1]);
   assert.equal(result.callWeightedSummary['luna-medium'].attempts, 7);
-  assert.equal(result.callWeightedSummary['luna-medium'].accepted, 5);
-  assert.equal(result.callWeightedSummary['sol-low'].accepted, 6);
+  assert.equal(result.callWeightedSummary['luna-medium'].accepted, 6);
+  assert.equal(result.callWeightedSummary['sol-low'].accepted, 5);
   assert.notEqual(result.callWeightedSummary['luna-medium'].acceptanceRate, result.callWeightedSummary['sol-low'].acceptanceRate);
 });
 

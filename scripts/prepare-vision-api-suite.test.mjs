@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import sharp from 'sharp';
+import {materializeImages} from './vision-eval-api-runner.mjs';
 import {browserPreparer,createCaptureHarness,externalizeRequest,loadPlaywright} from './prepare-vision-api-suite.mjs';
 
 async function makeSyntheticSnapshot() {
@@ -60,13 +61,14 @@ test('all five requests are captured through production middleware before genera
 test('externalized production images round-trip byte-for-byte and preserve detail',async()=>{
  const out=await fs.mkdtemp(path.join(os.tmpdir(),'vision-externalize-'));
  try{
-  const bytes=Buffer.from('image bytes'),hashes={};
-  const original={input:[{role:'user',content:[{type:'input_text',text:'Unchanged'},{type:'input_image',image_url:`data:image/png;base64,${bytes.toString('base64')}`,detail:'high'}]}]};
+  const bytes=Buffer.from('image bytes'),url=`data:image/png;base64,${bytes.toString('base64')}`,hashes={};
+  const original={input:[{role:'user',content:[{type:'input_text',text:'Unchanged'},{type:'input_image',image_url:url,detail:'high'}]}]};
   const result=await externalizeRequest(original,out,hashes),image=result.input[0].content[1];
   assert.equal(image.detail,'high');assert.equal(image.mime_type,'image/png');assert.equal(image.image_url,undefined);
   assert.deepEqual(await fs.readFile(path.join(out,image.image_path)),bytes);
   assert.equal(hashes[image.image_path],createHash('sha256').update(bytes).digest('hex'));
-  assert.ok(original.input[0].content[1].image_url);
+  assert.equal(original.input[0].content[1].image_url,url);
+  assert.deepEqual(await materializeImages(result,out,hashes),original);
  }finally{await fs.rm(out,{recursive:true,force:true});}
 });
 

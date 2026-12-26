@@ -14,7 +14,7 @@ const script = fileURLToPath(new URL('./score-vision-benchmark.mjs', import.meta
 test('schema checks reject wrong shapes, overflow lengths, unknown keys and invalid unions',()=>{
  const schema={type:'object',required:['items'],additionalProperties:false,properties:{items:{type:'array',minItems:1,maxItems:2,items:{anyOf:[{type:'string',maxLength:3,pattern:'^a'},{type:'null'}]}}}};
  assert.deepEqual(validate(schema,{items:['abc',null]}),[]);
- for(const value of [null,{}, {items:[]},{items:['abcd']},{items:[false]},{items:['abc'],extra:1}]) assert.ok(validate(schema,value).length);
+ for(const value of [null,{}, {items:[]},{items:['abcd']},{items:[false]},{items:['abc'],extra:1},{items:[null,null,null]},{items:['b']}]) assert.ok(validate(schema,value).length);
  for(const raw of ['{"items":["abc"],"constructor":1}','{"items":["abc"],"toString":"x"}','{"items":["abc"],"valueOf":0}','{"items":["abc"],"hasOwnProperty":true}','{"items":["abc"],"__proto__":{}}']) {
   const errors=validate(schema,JSON.parse(raw));
   assert.ok(errors.some(e=>e.includes('additional property')),`expected inherited property rejection for ${raw}`);
