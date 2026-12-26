@@ -4,13 +4,14 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { buildOutfitPrompt } from "./outfit-api.mjs";
 import { renderOutfitPrompt } from "./outfit-prompt.mjs";
 import { validateSelection } from "../shared/outfit-selection.mjs";
 
 const run = promisify(execFile);
-const cli = new URL("./outfit-prompt.mjs", import.meta.url).pathname;
+const cli = fileURLToPath(new URL("./outfit-prompt.mjs", import.meta.url));
 const top = { id: "top", name: "Navy blouse", part: "upperbody" };
 const bottom = { id: "bottom", name: "Stone trousers", part: "lowerbody" };
 const coat = { id: "coat", name: "Camel coat", part: "wholebody_up" };

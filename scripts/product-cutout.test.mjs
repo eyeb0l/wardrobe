@@ -46,6 +46,55 @@ test('invalid, empty, solid, mismatched and oversized masks fail before saving',
   }
 });
 
+function crc32(buffer) {
+  let crc = 0xffffffff;
+  for (const byte of buffer) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function padPngToBytes(png, targetBytes) {
+  const dataLength = targetBytes - png.length - 12;
+  assert.ok(dataLength >= 0, `base PNG (${png.length}) exceeds target (${targetBytes})`);
+  const typeAndData = Buffer.alloc(4 + dataLength);
+  typeAndData.write('waRd', 0, 'ascii');
+  const chunk = Buffer.alloc(12 + dataLength);
+  chunk.writeUInt32BE(dataLength, 0);
+  typeAndData.copy(chunk, 4);
+  chunk.writeUInt32BE(crc32(typeAndData), 4 + typeAndData.length);
+  return Buffer.concat([png.subarray(0, png.length - 12), chunk, png.subarray(png.length - 12)]);
+}
+
+test('wide originals accept the worker rounded mask size and reject genuinely distorted masks', async () => {
+  const original = await sharp({ create: { width: 4096, height: 513, channels: 4, background: '#ffffff' } }).png().toBuffer();
+  const makeMask = async (width, height) => {
+    const item = await sharp({ create: { width: Math.floor(width / 2), height: Math.floor(height / 2), channels: 3, background: '#ffffff' } }).png().toBuffer();
+    return sharp({ create: { width, height, channels: 3, background: '#000000' } })
+      .composite([{ input: item, left: Math.floor(width / 4), top: Math.floor(height / 4) }])
+      .png().toBuffer();
+  };
+  const out = await applyProductMask(original, url(await makeMask(2048, 257)));
+  const meta = await sharp(out).metadata();
+  assert.deepEqual([meta.width, meta.height], [4096, 513]);
+  for (const [width, height] of [[2048, 300], [2048, 256], [1000, 257]]) {
+    await assert.rejects(applyProductMask(original, url(await makeMask(width, height))), error => error.status === 400);
+  }
+});
+
+test('mask size limit enforces exact 2 MiB decoded bytes, rejecting one byte over', async () => {
+  const original = await fixture();
+  const baseMask = await sharp(await fixture(transparent)).extractChannel(3).png().toBuffer();
+  const limit = 2 * 1024 * 1024;
+  const exact = padPngToBytes(baseMask, limit);
+  const over = padPngToBytes(baseMask, limit + 1);
+  assert.equal(exact.toString('base64').length, over.toString('base64').length);
+  const out = await applyProductMask(original, url(exact));
+  assert.equal((await sharp(out).metadata()).format, 'png');
+  await assert.rejects(applyProductMask(original, url(over)), error => error.status === 400);
+});
+
 test('browser prepareOriginalCutout and server use-original agree on borderline full-size and half-size PNGs', async (t) => {
   async function rectPng(width, height, rx, ry, rw, rh, bg = [0, 0, 0, 0]) {
     const raw = Buffer.alloc(width * height * 4);

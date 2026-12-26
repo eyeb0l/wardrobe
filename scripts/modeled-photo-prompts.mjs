@@ -17,11 +17,26 @@ export const NATURAL_POSE = "Use a natural, unposed stance: weight shifted onto 
 
 const directionText = direction => typeof direction === "string" ? direction.trim().slice(0, 1200) : "";
 
+function latestRecentSettings(recentSettings) {
+  const seen = new Set();
+  const kept = [];
+  for (let index = recentSettings.length - 1; index >= 0; index -= 1) {
+    const value = recentSettings[index];
+    if (typeof value !== "string") continue;
+    const normalized = value.trim().slice(0, 600);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    kept.push(normalized);
+    if (kept.length >= 24) break;
+  }
+  return kept.reverse();
+}
+
 export function buildModeledSettingPrompt({ metadata = {}, previousSetting = null, recentSettings = [], direction = "" } = {}) {
   const context = {
     garment: Object.fromEntries(["name", "part", "color", "secondaryColor", "tags"].map(key => [key, metadata[key] ?? null])),
     previousSetting,
-    recentSettings: [...new Set(recentSettings.filter(value => typeof value === "string" && value.trim()).map(value => value.trim().slice(0, 600)))].slice(-24),
+    recentSettings: latestRecentSettings(recentSettings),
     userDirection: directionText(direction),
   };
   return `${MODELED_SETTING_BRIEF}\n\nContext (JSON):\n${JSON.stringify(context, null, 2)}`;

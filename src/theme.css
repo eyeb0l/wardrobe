@@ -203,7 +203,7 @@ button:disabled { opacity: .5; cursor: not-allowed; }
   cursor: pointer;
 }
 
-:is(.garment-wear-controls, .garment-rediscovery, .outfit-wear-history, .outfit-shortlist-history, .outfit-history, .worn-laundry, .import-cleanup-adjustments, .import-edge-options) > summary::-webkit-details-marker { display: none; }
+:is(.garment-wear-controls, .garment-rediscovery, .outfit-wear-history, .outfit-shortlist-history, .outfit-history, .worn-laundry, .import-cleanup-adjustments, .import-edge-options) summary::-webkit-details-marker { display: none; }
 
 :is(.garment-wear-controls, .garment-rediscovery, .outfit-wear-history, .outfit-shortlist-history, .outfit-history, .worn-laundry, .import-cleanup-adjustments, .import-edge-options) summary::before {
   content: "";

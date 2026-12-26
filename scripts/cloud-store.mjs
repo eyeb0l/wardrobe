@@ -225,16 +225,18 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
     if (owner?.store !== store || owner.closed || owner.lost || owner.suspended) throw error("ESTALE", CLOUD_ROOT, "An active cloud storage lease is required");
     return owner;
   };
-  const mutate = async (operation, args) => {
+  const mutate = async (operation, args, expectedToken) => {
     const owner = owned();
+    if (expectedToken && owner.token !== expectedToken) throw error("ESTALE", args.path ?? CLOUD_ROOT);
     try { await db.query("SELECT wardrobe_fs_mutate($1::uuid, $2::text, $3::jsonb)", [owner.token, operation, JSON.stringify(args)]); }
     catch (failure) {
       if (/^(EACCES|EEXIST|ENOENT|ENOTDIR|EISDIR|EPERM|EINVAL|ENOTEMPTY|ESTALE)$/.test(failure.message)) throw error(failure.message, args.path ?? CLOUD_ROOT);
       throw failure;
     }
   };
-  const fencedTransaction = async (statements) => {
+  const fencedTransaction = async (statements, expectedToken) => {
     const owner = owned();
+    if (expectedToken && owner.token !== expectedToken) throw error("ESTALE", CLOUD_ROOT);
     const assertion = { text: "SELECT wardrobe_fs_mutate($1::uuid, 'assert', '{}'::jsonb)", values: [owner.token] };
     try {
       // The assertion locks the lease row until commit, so another owner and
@@ -424,7 +426,7 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
       return bytes;
     },
     async replaceFromBackup(files) {
-      owned();
+      const token = owned().token;
       if (!Array.isArray(files)) throw error("EINVAL", CLOUD_ROOT, "Restore files must be an array");
       const paths = new Set();
       const directories = new Set();
@@ -442,20 +444,20 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
       for (const directory of directories) {
         if (paths.has(directory)) throw error("ENOTDIR", directory, "A restore file is also a parent directory");
       }
-      await store.assertLease();
+      await mutate("assert", {}, token);
       const rows = [...directories].sort().map((directory) => ({ path: directory, kind: "dir", text_content: null, blob_url: null, size: 0 }));
       let uploadedBlobs = 0;
       for (const file of staged) {
         let blobUrl = null;
         if (file.text === null) {
-          await store.assertLease();
+          await mutate("assert", {}, token);
           const uploaded = await (await getBlob()).put(`wardrobe/${randomUUID()}${path.posix.extname(file.path)}`, file.bytes,
             { access: "private", addRandomSuffix: true, allowOverwrite: false });
           blobUrl = uploaded.url;
-          await store.assertLease();
+          await mutate("assert", {}, token);
           const verified = await readBlob(blobUrl, file.path, false);
           if (!verified.equals(file.bytes)) throw error("EIO", file.path, "Restored image verification failed");
-          await store.assertLease();
+          await mutate("assert", {}, token);
           uploadedBlobs += 1;
         }
         rows.push({ path: file.path, kind: "file", text_content: file.text, blob_url: blobUrl, size: file.bytes.length });
@@ -470,7 +472,7 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
               AS restored(path text, kind text, text_content text, blob_url text, size bigint)`,
           values: [JSON.stringify(rows)],
         },
-      ]);
+      ], token);
       return { files: staged.length, directories: directories.size, uploadedBlobs };
     },
     async initialize() { await db.transaction(CLOUD_SCHEMA_SQL.map((text) => ({ text }))); },
@@ -485,8 +487,8 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
       await owner.stopHeartbeat();
       const released = await db.query("UPDATE wardrobe_storage_lease SET token = NULL, expires_at = '-infinity' WHERE id = 1 AND token = $1::uuid AND expires_at > clock_timestamp() RETURNING id", [owner.token]);
       if (owner.lost || !released.length) { owner.lost = true; throw error("ESTALE", CLOUD_ROOT); }
-      let result, failure;
-      try { result = await callback(); } catch (error) { failure = error; }
+      let result, failed = false, failure;
+      try { result = await callback(); } catch (error) { failed = true; failure = error; }
       try {
         // A new token fences any asynchronous operation from the old lease.
         owner.token = await acquireLease(reacquireBy === undefined ? 30_000 : Math.max(1_000, reacquireBy - Date.now()));
@@ -498,7 +500,7 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
         owner.lost = true;
         throw error;
       }
-      if (failure) throw failure;
+      if (failed) throw failure;
       return result;
     },
     async withLease(callback, { waitMs = 0, signal } = {}) {
@@ -551,13 +553,14 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
       if (flag !== "w" && flag !== "wx") throw error("ENOTSUP", target, "Only w and wx writes are supported");
       const bytes = typeof contents === "string" ? Buffer.from(contents, settings.encoding ?? "utf8") : Buffer.from(contents);
       const text = storedText(target, bytes);
+      const token = owned().token;
       let blobUrl = null;
       if (text === null) {
-        await store.assertLease();
+        await mutate("assert", {}, token);
         const uploaded = await (await getBlob()).put(`wardrobe/${randomUUID()}${path.posix.extname(target)}`, bytes, { access: "private", addRandomSuffix: true, allowOverwrite: false });
         blobUrl = uploaded.url;
       }
-      await mutate("write", { path: target, text, blob: blobUrl, size: bytes.length, exclusive: flag === "wx" });
+      await mutate("write", { path: target, text, blob: blobUrl, size: bytes.length, exclusive: flag === "wx" }, token);
     },
     async mkdir(file, options = {}) {
       const target = canonical(file);

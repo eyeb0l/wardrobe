@@ -13,8 +13,10 @@ export async function careLabelImage(value) {
   const encoded = value.slice(prefix.length);
   if (!encoded.length || encoded.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4) throw fail("The label photo must be no larger than 2 MB.", 413);
   if (encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw fail("The label photo could not be read. Choose another photo.");
+  const bytes = Buffer.from(encoded, "base64");
+  if (!bytes.length || bytes.length > MAX_IMAGE_BYTES) throw fail("The label photo must be no larger than 2 MB.", 413);
   try {
-    const image = sharp(Buffer.from(encoded, "base64"), { limitInputPixels: 64e6 });
+    const image = sharp(bytes, { limitInputPixels: 64e6 });
     const metadata = await image.metadata();
     if (metadata.format !== "jpeg" || !metadata.width || !metadata.height) throw new Error();
     // Strip metadata (including location) before the photo leaves the server.

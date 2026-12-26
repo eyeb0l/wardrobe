@@ -24,6 +24,18 @@ const assessment = (overrides = {}) => ({
 });
 
 async function harness(t, { env = {}, timeoutMs, response, imageResponse, beforePaidCall, decisionResponse, contextResponse, overlapTimeoutMs, verdictTimeoutMs, fetchWebsiteResource } = {}) {
+  for (const name of [
+    "WARDROBE_DECISIONS_ENABLED",
+    "WARDROBE_DECISIONS_SHOPPING_OVERLAP_ENABLED",
+    "OPENAI_DECISIONS_MODEL",
+    "OPENAI_TRYON_MODEL",
+    "OPENAI_TRYON_QUALITY",
+    "OPENAI_TRYON_COMPLEXITY",
+  ]) {
+    const previous = process.env[name];
+    delete process.env[name];
+    t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
+  }
   const root = await mkdtemp(path.join(os.tmpdir(), "wardrobe-shopping-test-"));
   const dataDir = path.join(root, "custom-data");
   await mkdir(path.join(dataDir, "imported"), { recursive: true });
@@ -1110,6 +1122,29 @@ test("Try it on names a blocked stage without reflecting provider text, and reje
   assert.match((await h.request("POST", "/api/shopping/try-on", tryOnBody(h), 502)).error, /unreadable preview/);
   output = () => Response.json({ data: [] });
   assert.match((await h.request("POST", "/api/shopping/try-on", tryOnBody(h), 502)).error, /usable preview/);
+  output = () => new Response("null", { status: 200, headers: { "content-type": "application/json" } });
+  assert.match((await h.request("POST", "/api/shopping/try-on", tryOnBody(h), 502)).error, /usable preview/);
+});
+
+test("missing library returns 503 without provider dispatch whether overlap is enabled or disabled, and mid-check library edits still 409", async (t) => {
+  for (const env of [{}, overlapEnv]) {
+    const h = await harness(t, { env });
+    await rm(path.join(h.dataDir, "library.json"));
+    const res = await h.analyze({}, 503);
+    assert.match(res.error, /Add wardrobe pieces before checking a garment/);
+    assert.equal(h.requests.length + h.decisionRequests.length + h.contextRequests.length, 0);
+  }
+  // With overlap enabled, a mid-assessment library.json change still fails with 409.
+  const h = await harness(t, {
+    env: overlapEnv,
+    response: shortlisted(["top-1"]),
+    decisionResponse: async (request) => {
+      await writeFile(path.join(h.dataDir, "library.json"), JSON.stringify(h.items.slice(0, 1)));
+      return decisionAnswers(request);
+    },
+  });
+  const conflict = await h.analyze({}, 409);
+  assert.match(conflict.error, /changed during this check/);
 });
 
 test("analyze and Try it on reject a stale modelReferenceVersion with 409 before any paid call", async (t) => {

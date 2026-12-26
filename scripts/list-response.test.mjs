@@ -144,6 +144,12 @@ test('image versions are remembered by address and survive records that omit the
   rememberImageVersions([{ image: '/api/import/library/a.png', thumbnail: '/api/import/library/a.png', imageVersions: { image: 'v3' } }]);
   assert.equal(imageVersion('/api/import/library/a.png'), 'v3', 'an address named under another field keeps its version');
   assert.equal(imageVersion('/api/import/library/a-modeled.png'), 'v2', 'a record that no longer mentions an address says nothing about it');
+  rememberImageVersions([
+    { image: '/api/import/library/b.png', name: '/api/import/library/a.png', reason: '/api/import/library/a-modeled.png', imageVersions: { image: 'v4' } },
+  ]);
+  assert.equal(imageVersion('/api/import/library/a.png'), 'v3', 'an unrelated name equal to an image address does not evict its version');
+  assert.equal(imageVersion('/api/import/library/a-modeled.png'), 'v2', 'an unrelated reason equal to an image address does not evict its version');
+  assert.equal(imageVersion('/api/import/library/b.png'), 'v4');
   rememberImageVersions([{ image: '/api/import/library/a.png', modeledImage: '/api/import/library/a-modeled.png', imageVersions: { modeledImage: 'v2' } }]);
   assert.equal(imageVersion('/api/import/library/a.png'), undefined, 'a listed image the store no longer has is asked for afresh');
   assert.equal(imageVersion('/api/import/library/a-modeled.png'), 'v2');

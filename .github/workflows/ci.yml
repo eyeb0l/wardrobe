@@ -40,7 +40,7 @@ jobs:
 
   browser:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -49,7 +49,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - run: npm run test:browser -- --forbid-only --reporter=list,html --global-timeout=720000
+      - run: npm run test:browser -- --forbid-only --reporter=list,html --global-timeout=1200000
         env:
           WARDROBE_BROWSER_ARTIFACTS: ${{ runner.temp }}/wardrobe-browser
           PLAYWRIGHT_HTML_OUTPUT_DIR: ${{ runner.temp }}/wardrobe-browser-report

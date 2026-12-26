@@ -30,7 +30,11 @@ async function harness(t, env = {}, beforePaidCall, options = {}) {
   // Review can be persisted just before the background task finishes telemetry.
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
   // Never read .env or allow a real network request in these tests.
-  for (const name of ["OPENAI_IMAGE_MODEL", "OPENAI_VISION_MODEL", "OPENAI_GARMENT_MODEL", "OPENAI_MODELED_MODEL", "OPENAI_IMAGE_QUALITY"]) {
+  for (const name of [
+    "OPENAI_DETECTION_MODEL", "OPENAI_IMAGE_MODEL", "OPENAI_VISION_MODEL", "OPENAI_GARMENT_MODEL", "OPENAI_MODELED_MODEL",
+    "OPENAI_IMAGE_QUALITY", "OPENAI_IMAGE_COMPLEXITY", "OPENAI_GARMENT_COMPLEXITY", "OPENAI_MODELED_COMPLEXITY", "OPENAI_MARKUP_COMPLEXITY",
+    "OPENAI_DECISIONS_MODEL", "WARDROBE_DECISIONS_ENABLED",
+  ]) {
     const previous = process.env[name];
     delete process.env[name];
     t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
@@ -1695,4 +1699,24 @@ test("local invalid opaque cutout records failed telemetry instead of a successf
   assert.equal(report.overall.firstAttemptSuccess.numerator, 0);
   assert.equal(report.overall.firstAttemptSuccess.denominator, 1);
   assert.deepEqual(report.imageUsage, []);
+});
+
+test("detection acceptance and discard reject empty, missing and stale retry IDs with 4xx and no writes", async (t) => {
+  const h = await harness(t);
+  const { jobs: [job] } = await h.request("POST", "/api/import/jobs", { imageBase64: h.source.toString("base64") });
+  const base = `/api/import/jobs/${job.id}`;
+  const jobFile = path.join(h.root, "data", "jobs", job.id, "job.json");
+  const before = await readFile(jobFile, "utf8");
+
+  // Missing body, empty object, empty retryId, missing candidateId, and stale retryId all return 4xx (never 500).
+  await h.request("POST", `${base}/detection/accept`, undefined, 400);
+  await h.request("POST", `${base}/detection/accept`, {}, 400);
+  await h.request("POST", `${base}/detection/accept`, { retryId: "", candidateId: "" }, 400);
+  await h.request("POST", `${base}/detection/accept`, { retryId: "00000000-0000-4000-8000-000000000099" }, 400);
+  await h.request("POST", `${base}/detection/accept`, { retryId: "00000000-0000-4000-8000-000000000099", candidateId: "cand-1" }, 409);
+  await h.request("POST", `${base}/detection/discard`, undefined, 400);
+  await h.request("POST", `${base}/detection/discard`, {}, 400);
+  await h.request("POST", `${base}/detection/discard`, { retryId: "  " }, 400);
+  await h.request("POST", `${base}/detection/discard`, { retryId: "stale-retry" }, 409);
+  assert.equal(await readFile(jobFile, "utf8"), before, "rejected detection requests write nothing");
 });

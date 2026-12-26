@@ -40,11 +40,11 @@ const isObject = value => value !== null && typeof value === 'object' && !Array.
 
 export function score(suite, rubric, results) {
   const inventory=new Map(suite.inventory.map(x=>[x.id,x]));
-  const report={cases:{},schemaPasses:0,criticalFlags:[]};
+  const report={cases:{},schemaPasses:0,mechanicalDiagnostics:[],criticalFlags:[]};
   for(const c of suite.cases) {
     const v=isObject(results)?results[c.id]:undefined;
-    const errors=validate(c.schema,v), flags=[];
-    const row={schemaErrors:errors};
+    const errors=validate(c.schema,v), diagnostics=[], flags=[];
+    const row={schemaErrors:errors,mechanicalDiagnostics:diagnostics};
     if(!errors.length)report.schemaPasses++;
     if(c.task==='detection') {
       const gold=rubric.detection[c.id];
@@ -55,8 +55,8 @@ export function score(suite, rubric, results) {
           const index=gold.parts.findIndex((p,j)=>p===item.part&&!seen.has(j));
           if(index>=0){seen.add(index);matches++;totalIou+=iou(item.boundingBox,gold.boxes[index]);}
           const b=item.boundingBox;
-          if(isObject(b)&&(b.x+b.width>1000||b.y+b.height>1000))errors.push(`items[${i}]: box overflows image`);
-          if(!Array.isArray(item.tags)||!item.tags.length)errors.push(`items[${i}]: prompt requires at least one tag`);
+          if(isObject(b)&&(b.x+b.width>1000||b.y+b.height>1000))diagnostics.push(`items[${i}]: box overflows image`);
+          if(!Array.isArray(item.tags)||!item.tags.length)diagnostics.push(`items[${i}]: prompt requires at least one tag`);
         }
         const f1=!gold.parts.length&&!v.items.length?1:2*matches/(gold.parts.length+v.items.length);
         const boxScore=!gold.parts.length?(v.items.length?0:1):totalIou/gold.parts.length;
@@ -106,6 +106,8 @@ export function score(suite, rubric, results) {
         flags.push('malformed shopping output');
       }
     }
+    row.mechanicalDiagnostics=[...new Set(diagnostics)];
+    report.mechanicalDiagnostics.push(...row.mechanicalDiagnostics.map(x=>`${c.id}: ${x}`));
     row.criticalFlags=[...new Set(flags)];
     report.criticalFlags.push(...row.criticalFlags.map(x=>`${c.id}: ${x}`));
     report.cases[c.id]=row;
@@ -119,6 +121,7 @@ export function aggregate(suite, rubric, checks, grades) {
   const mean=xs=>xs.reduce((a,b)=>a+b,0)/xs.length;
   for(const [candidate,checked] of Object.entries(checks)) {
     const taskScores={},cases={},criticalFlags=[...checked.criticalFlags];
+    const mechanicalDiagnostics=[...(checked.mechanicalDiagnostics||[])];
     for(const c of suite.cases) {
       const grade=grades[candidate]?.[c.id];
       if(!grade || !Array.isArray(grade.criticalFlags))throw new Error(`Missing grade ${candidate}/${c.id}`);
@@ -129,13 +132,14 @@ export function aggregate(suite, rubric, checks, grades) {
       const unscorableDetection=c.task==='detection'&&(!detection||detection.unscorable||!Number.isFinite(detection.objectivePoints));
       const quality=c.task==='detection'?(unscorableDetection?0:detection.objectivePoints+grade.attributeScore*5):mean(ratings)*25;
       (taskScores[c.task]||=[]).push(quality);
-      cases[c.id]={quality,...(unscorableDetection?{unscorable:true}:{}),notes:grade.notes,criticalFlags:grade.criticalFlags};
+      const caseDiagnostics=[...(checked.cases?.[c.id]?.mechanicalDiagnostics||[])];
+      cases[c.id]={quality,...(unscorableDetection?{unscorable:true}:{}),notes:grade.notes,mechanicalDiagnostics:caseDiagnostics,criticalFlags:grade.criticalFlags};
       if(unscorableDetection)criticalFlags.push(`${c.id}: unscorable detection output`);
       criticalFlags.push(...grade.criticalFlags.map(x=>`${c.id}: ${x}`));
     }
     const tasks=Object.fromEntries(Object.entries(taskScores).map(([k,v])=>[k,mean(v)]));
     const quality=Object.entries(rubric.weights).reduce((sum,[k,w])=>sum+tasks[k]*w/100,0);
-    reports[candidate]={quality,tasks,schemaPasses:checked.schemaPasses,criticalFlags:[...new Set(criticalFlags)],cases,measuredApiCost:null,measuredApiLatency:null};
+    reports[candidate]={quality,tasks,schemaPasses:checked.schemaPasses,mechanicalDiagnostics:[...new Set(mechanicalDiagnostics)],criticalFlags:[...new Set(criticalFlags)],cases,measuredApiCost:null,measuredApiLatency:null};
   }
   return reports;
 }
@@ -150,5 +154,5 @@ if(process.argv[1] && import.meta.url===pathToFileURL(path.resolve(process.argv[
   let grades;
   try { grades=await read('grading.json'); } catch(e) { if(e.code!=='ENOENT')throw e; }
   if(grades)await fs.writeFile(path.join(dir,'scores.json'),JSON.stringify(aggregate(suite,rubric,reports,grades),null,2)+'\n');
-  console.log(JSON.stringify(Object.fromEntries(Object.entries(reports).map(([k,v])=>[k,{schemaPasses:v.schemaPasses,criticalFlags:v.criticalFlags}])) ,null,2));
+  console.log(JSON.stringify(Object.fromEntries(Object.entries(reports).map(([k,v])=>[k,{schemaPasses:v.schemaPasses,mechanicalDiagnostics:v.mechanicalDiagnostics,criticalFlags:v.criticalFlags}])) ,null,2));
 }

@@ -215,8 +215,9 @@ export async function backupStatus(repo, { now = new Date(), maxAgeHours = 48 } 
   const ids = await listSnapshots(repo);
   if (!ids.length) return { healthy: false, reason: 'No completed backup', snapshots: 0 };
   const verified = await verifyBackup(repo, ids.at(-1));
-  const ageHours = Math.max(0, (now - Date.parse(verified.capturedAt)) / 3_600_000);
-  return { ...verified, snapshots: ids.length, ageHours: Math.round(ageHours * 10) / 10, healthy: ageHours <= maxAgeHours };
+  const ageMs = Math.max(0, now - Date.parse(verified.capturedAt));
+  const ageHours = ageMs / 3_600_000;
+  return { ...verified, snapshots: ids.length, ageMs, ageHours: Math.round(ageHours * 10) / 10, healthy: ageMs <= maxAgeHours * 3_600_000 };
 }
 export async function pruneBackups(repo, { apply = false, now = new Date() } = {}) {
   const ids = await listSnapshots(repo), manifests = [];

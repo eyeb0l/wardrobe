@@ -4,7 +4,7 @@ import * as fs from 'node:fs/promises';
 import { outsideGitTmp } from './test-helpers/outside-git-tmp.mjs';
 import path from 'node:path';
 import { initBackup, openBackup, withBackupLock, exportBackup, verifyBackup, readSnapshot, listSnapshots, restoreLocal, restoreCloud, backupStatus, pruneBackups } from './backup-core.mjs';
-import { parseBackupArgs, formatBackupError, runBackupCli, LocalBackupError } from './wardrobe-backup.mjs';
+import { parseBackupArgs, formatBackupError, runBackup, runBackupCli, LocalBackupError } from './wardrobe-backup.mjs';
 import { spawnSync } from 'node:child_process';
 
 async function fixture(t) {
@@ -166,4 +166,37 @@ test('backup CLI exposes known local setup errors while redacting unclassified u
   });
   assert.equal(localCode,1);
   assert.match(localErrors[0],/Cloud has no library\.json/);
+});
+
+test('run-due compares unrounded elapsed time against 24 hours while preserving rounded ageHours and 48-hour status health', async (t) => {
+  const f = await fixture(t);
+  const start = new Date('2026-09-18T00:00:00.000Z');
+  await exportBackup(f.repo, f.store, { now: start });
+  const args = ['run-due', '--repo', f.opts.repo, '--key-file', f.opts.keyFile];
+  let storeCalls = 0;
+  const createStore = () => { storeCalls++; return f.store; };
+
+  // 23:56, 23:57 (rounds to 24.0 display hours), and 23:59:59 must all skip.
+  for (const [offset, expectedDisplay] of [
+    ['2026-09-18T23:56:00.000Z', 23.9],
+    ['2026-09-18T23:57:00.000Z', 24],
+    ['2026-09-18T23:59:59.000Z', 24],
+  ]) {
+    const res = await runBackup(args, { createStore, now: new Date(offset) });
+    assert.equal(res.skipped, true, `expected skip at ${offset}`);
+    assert.equal(res.ageHours, expectedDisplay, `display ageHours at ${offset}`);
+  }
+  assert.equal(storeCalls, 0);
+  assert.equal((await listSnapshots(f.repo)).length, 1);
+
+  // At exactly 24:00:00, run-due runs and publishes a new snapshot.
+  const ran = await runBackup(args, { createStore, now: new Date('2026-09-19T00:00:00.000Z') });
+  assert.equal(ran.skipped, undefined);
+  assert.ok(ran.backup.snapshot);
+  assert.equal(storeCalls, 1);
+  assert.equal((await listSnapshots(f.repo)).length, 2);
+
+  // 48-hour status rule uses unrounded elapsed time as well.
+  assert.equal((await backupStatus(f.repo, { now: new Date('2026-09-21T00:00:00.000Z') })).healthy, true);
+  assert.equal((await backupStatus(f.repo, { now: new Date('2026-09-21T00:00:01.000Z') })).healthy, false);
 });

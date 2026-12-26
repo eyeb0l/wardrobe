@@ -139,3 +139,75 @@ test('malformed pilot answers do not abort scoring or grading for other configur
  assert.equal(checks.b.schemaPasses, 5);
  assert.equal(scores.b.quality, 100);
 });
+
+test('schema-valid detection box overflow and empty tags surface as mechanical diagnostics without contradicting schemaPasses', async t => {
+ const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vision-bench-diagnostics-'));
+ t.after(() => fs.rm(dir, { recursive: true, force: true }));
+ await fs.mkdir(path.join(dir, 'results'));
+ const schema = {
+  type: 'object',
+  required: ['items', 'isCleanProductShot'],
+  additionalProperties: false,
+  properties: {
+   items: {
+    type: 'array',
+    items: {
+     type: 'object',
+     required: ['part', 'boundingBox', 'tags'],
+     additionalProperties: false,
+     properties: {
+      part: { type: 'string' },
+      boundingBox: {
+       type: 'object',
+       required: ['x', 'y', 'width', 'height'],
+       additionalProperties: false,
+       properties: {
+        x: { type: 'integer', minimum: 0, maximum: 1000 },
+        y: { type: 'integer', minimum: 0, maximum: 1000 },
+        width: { type: 'integer', minimum: 1, maximum: 1000 },
+        height: { type: 'integer', minimum: 1, maximum: 1000 },
+       },
+      },
+      tags: { type: 'array', items: { type: 'string' } },
+     },
+    },
+   },
+   isCleanProductShot: { type: 'boolean' },
+  },
+ };
+ const suite = { inventory: [], excludedPairs: [], cases: [{ id: 'd-diag', task: 'detection', schema }] };
+ const rubric = {
+  weights: { detection: 100 },
+  criteria: {},
+  detection: { 'd-diag': { parts: ['shoes'], boxes: [{ x: 990, y: 100, width: 10, height: 100 }], clean: false } },
+ };
+ const results = { 'd-diag': { items: [{ part: 'shoes', boundingBox: { x: 995, y: 100, width: 10, height: 100 }, tags: [] }], isCleanProductShot: false } };
+ const grades = { a: { 'd-diag': { attributeScore: 3, criticalFlags: [], notes: 'overflow and no tags' } } };
+
+ const checked = score(suite, rubric, results);
+ assert.equal(checked.schemaPasses, 1);
+ assert.deepEqual(checked.cases['d-diag'].schemaErrors, []);
+ assert.deepEqual(checked.cases['d-diag'].mechanicalDiagnostics, [
+  'items[0]: box overflows image',
+  'items[0]: prompt requires at least one tag',
+ ]);
+ assert.deepEqual(checked.mechanicalDiagnostics, [
+  'd-diag: items[0]: box overflows image',
+  'd-diag: items[0]: prompt requires at least one tag',
+ ]);
+ assert.equal(Object.values(checked.cases).filter(row => row.schemaErrors.length === 0).length, checked.schemaPasses);
+
+ const agg = aggregate(suite, rubric, { a: checked }, grades);
+ assert.equal(agg.a.schemaPasses, 1);
+ assert.deepEqual(agg.a.mechanicalDiagnostics, checked.mechanicalDiagnostics);
+ assert.deepEqual(agg.a.cases['d-diag'].mechanicalDiagnostics, checked.cases['d-diag'].mechanicalDiagnostics);
+
+ await fs.writeFile(path.join(dir, 'suite.json'), JSON.stringify(suite));
+ await fs.writeFile(path.join(dir, 'rubric.json'), JSON.stringify(rubric));
+ await fs.writeFile(path.join(dir, 'results', 'a.json'), JSON.stringify(results));
+ await fs.writeFile(path.join(dir, 'grading.json'), JSON.stringify(grades));
+ const { stdout } = await exec(process.execPath, [script, dir]);
+ const printed = JSON.parse(stdout);
+ assert.equal(printed.a.schemaPasses, 1);
+ assert.deepEqual(printed.a.mechanicalDiagnostics, checked.mechanicalDiagnostics);
+});

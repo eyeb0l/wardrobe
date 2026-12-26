@@ -69,7 +69,7 @@ export async function generateTryOn({ setting, fetch: fetchImpl = fetch, baseUrl
     if (onAbort) combined.removeEventListener("abort", onAbort);
   }
   if (!response.ok) throw fail(`The image API returned HTTP ${response.status}. ${providerAdvice(response.status, result)}`, 502);
-  const encoded = result.data?.[0]?.b64_json;
+  const encoded = result?.data?.[0]?.b64_json;
   if (typeof encoded !== "string" || !encoded.length || encoded.length > MAX_ENCODED_BYTES) throw fail("The image API did not return a usable preview. Try again.", 502);
   try {
     return await sharp(Buffer.from(encoded, "base64"), { limitInputPixels: 64e6 }).rotate().flatten({ background: "#ffffff" }).jpeg({ quality: 85 }).toBuffer();

@@ -16,7 +16,7 @@ import { DEFAULT_GARMENT_MODEL, DEFAULT_MODELED_MODEL, IMAGE_MODERATION, imageCo
 import { prepareMarkup } from "./photo-markup.mjs";
 import path from "node:path";
 import sharp from "sharp";
-import { sendDisplayImage, sendOriginalImage, withImageVersions } from "./display-image.mjs";
+import { originalImageContentType, sendDisplayImage, sendOriginalImage, withImageVersions } from "./display-image.mjs";
 import { sendListJson } from "./list-response.mjs";
 import { normalizeModeledUpload, normalizeReferenceUpload } from "./modeled-upload.mjs";
 import { modelReferenceImageUrl, publicModelReferences } from "./model-reference-url.mjs";
@@ -1019,8 +1019,9 @@ export function wardrobeImportApi(options = {}) {
         const file = path.join(libraryAssetDir, path.basename(libraryAssetMatch[1]));
         await stat(file);
         if (await sendDisplayImage(req, res, file, url)) return;
-        if (await sendOriginalImage(req, res, file)) return;
-        res.setHeader("Content-Type", "image/png");
+        const contentType = originalImageContentType(file);
+        if (await sendOriginalImage(req, res, file, contentType)) return;
+        res.setHeader("Content-Type", contentType);
         res.setHeader("Cache-Control", options.serverless ? "private, no-store" : "public, max-age=31536000, immutable");
         return res.end(await readFile(file));
       }
@@ -1030,7 +1031,7 @@ export function wardrobeImportApi(options = {}) {
         await stat(file);
         // Jobs only ever store PNG uploads and generations; never serve SVG here.
         if (await sendDisplayImage(req, res, file, url)) return;
-        if (await sendOriginalImage(req, res, file)) return;
+        if (await sendOriginalImage(req, res, file, "image/png")) return;
         res.setHeader("Content-Type", "image/png");
         res.setHeader("Cache-Control", "no-store");
         return res.end(await readFile(file));
@@ -1146,16 +1147,21 @@ export function wardrobeImportApi(options = {}) {
       }
       if (["detection/accept", "detection/discard"].includes(action) && req.method === "POST") {
         const input = await body(req, 4096, options.serverless);
+        const retryId = typeof input.retryId === "string" ? input.retryId.trim() : "";
+        const candidateId = typeof input.candidateId === "string" ? input.candidateId.trim() : "";
+        if (!retryId) throw Object.assign(new Error("A detection retry ID is required."), { status: 400 });
+        if (action === "detection/accept" && !candidateId) throw Object.assign(new Error("Choose an available Sol detection."), { status: 400 });
         const retry = job.detectionRetry;
-        if (action === "detection/accept" && job.acceptedDetectionRetry?.id === input.retryId
-          && job.acceptedDetectionRetry.candidateId === input.candidateId) return json(res, 200, publicJob(job));
+        if (action === "detection/accept" && job.acceptedDetectionRetry
+          && job.acceptedDetectionRetry.id === retryId
+          && job.acceptedDetectionRetry.candidateId === candidateId) return json(res, 200, publicJob(job));
         requireDetectionReview(job);
-        if (!retry || retry.id !== input.retryId || retry.status !== "review") {
+        if (!retry || retry.id !== retryId || retry.status !== "review") {
           throw Object.assign(new Error("This detection result is no longer available. Refresh the import."), { status: 409 });
         }
         const next = structuredClone(job);
         if (action === "detection/accept") {
-          const candidate = retry.candidates.find(item => item.id === input.candidateId);
+          const candidate = retry.candidates.find(item => item.id === candidateId);
           if (!candidate) throw Object.assign(new Error("Choose an available Sol detection."), { status: 400 });
           next.metadata = structuredClone(candidate.metadata);
           next.canUseOriginal = candidate.canUseOriginal;

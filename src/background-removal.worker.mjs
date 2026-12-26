@@ -23,7 +23,7 @@ self.onmessage = async ({ data: { blob } }) => {
     const logits = outputs.logits ?? outputs.output_image;
     const scale = Math.min(1, 2048 / Math.max(image.width, image.height));
     const mask = await RawImage.fromTensor(logits[0].sigmoid().mul(255).to('uint8'))
-      .resize(Math.round(image.width * scale), Math.round(image.height * scale));
+      .resize(Math.max(1, Math.round(image.width * scale)), Math.max(1, Math.round(image.height * scale)));
     self.postMessage({ mask: await mask.toBlob('image/png') });
   } catch (error) {
     self.postMessage({ error: 'Background removal could not finish on this device. Check your connection and retry, or choose Extract garment.', detail: error.message });

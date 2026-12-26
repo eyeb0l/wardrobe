@@ -16,7 +16,7 @@ async function harness(t) {
   const jobsDir = path.join(root, "data", "jobs");
   const tasks = [];
   const plugin = wardrobeImportApi({ serverless: true, readOnly: true,
-    env: { WARDROBE_DATA_DIR: path.join(root, "data") },
+    env: { WARDROBE_DATA_DIR: path.join(root, "data"), WARDROBE_MODEL_REFERENCE: "data/model-reference.png" },
     scheduleTask: async (task) => tasks.push(structuredClone(task)),
   });
   await plugin.configResolved({ root });
@@ -175,4 +175,20 @@ test("failed garment persistence rolls back the newly authorized modeled task", 
   assert.deepEqual(persisted.stages, current.stages);
   assert.deepEqual(await h.plugin.pendingTasks(), []);
   assert.deepEqual(h.tasks, []);
+});
+
+test("recovery harness ignores ambient WARDROBE_MODEL_REFERENCE settings", async (t) => {
+  const previous = process.env.WARDROBE_MODEL_REFERENCE;
+  process.env.WARDROBE_MODEL_REFERENCE = "elsewhere.png";
+  t.after(() => {
+    if (previous === undefined) delete process.env.WARDROBE_MODEL_REFERENCE;
+    else process.env.WARDROBE_MODEL_REFERENCE = previous;
+  });
+  const h = await harness(t);
+  const current = job("garment", "review", 1);
+  current.stages.modeled = { status: "pending", attempts: 0 };
+  await h.save(current);
+  await writeFile(path.join(h.root, "data", "model-reference.png"), "reference");
+  const response = await h.request(current.id, "garment", "approve");
+  assert.equal(response.status, 404);
 });

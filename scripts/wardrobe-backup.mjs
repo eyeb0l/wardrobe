@@ -99,37 +99,38 @@ async function runLocalStep(fn) {
     throw new LocalBackupError(String(error?.message || 'Backup failed'), { cause: error });
   }
 }
-export async function runBackup(args, { createStore = createCloudStore } = {}) {
+export async function runBackup(args, { createStore = createCloudStore, now } = {}) {
   const options = parseBackupArgs(args);
   if (options.command === 'init') return runLocalStep(() => initBackup(options));
   const repo = await runLocalStep(() => openBackup(options));
+  const clock = now ? { now } : {};
   return runLocalStep(() => withBackupLock(repo, async () => {
     switch (options.command) {
-      case 'export': return exportBackup(repo, cloudStore(createStore));
+      case 'export': return exportBackup(repo, cloudStore(createStore), clock);
       case 'verify': return verifyBackup(repo, options.snapshot);
       case 'list': return { snapshots: await listSnapshots(repo) };
-      case 'status': return backupStatus(repo);
+      case 'status': return backupStatus(repo, clock);
       case 'restore': return options.target === 'cloud' ? restoreCloud(repo, cloudStore(createStore), options) : restoreLocal(repo, options);
-      case 'prune': return pruneBackups(repo, options);
+      case 'prune': return pruneBackups(repo, { ...options, ...clock });
       case 'run-due':
       case 'run': {
         if (options.command === 'run-due') {
-          const status = await backupStatus(repo);
-          if (status.healthy && status.ageHours < 24) return { skipped: true, reason: 'A verified backup is less than 24 hours old.', ...status };
+          const status = await backupStatus(repo, clock);
+          if (status.healthy && status.ageMs < 24 * 3_600_000) return { skipped: true, reason: 'A verified backup is less than 24 hours old.', ...status };
         }
         // Portable scheduler entrypoint. Retention only follows a successful export
         // and full verification; failure leaves existing recovery points intact.
-        const backup = await exportBackup(repo, cloudStore(createStore));
+        const backup = await exportBackup(repo, cloudStore(createStore), clock);
         const verified = await verifyBackup(repo, backup.snapshot);
-        const retention = await pruneBackups(repo, { apply: true });
+        const retention = await pruneBackups(repo, { apply: true, ...clock });
         return { backup, verified, retention };
       }
     }
   }));
 }
-export async function runBackupCli(args = process.argv.slice(2), { createStore = createCloudStore, stdout = console.log, stderr = console.error } = {}) {
+export async function runBackupCli(args = process.argv.slice(2), { createStore = createCloudStore, now, stdout = console.log, stderr = console.error } = {}) {
   try {
-    const result = await runBackup(args, { createStore });
+    const result = await runBackup(args, { createStore, now });
     stdout(JSON.stringify(result, null, 2));
     return result.healthy === false ? 2 : 0;
   } catch (error) {

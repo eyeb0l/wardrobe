@@ -153,14 +153,15 @@ test('browserPreparer defaults to project Playwright dependency and honors expli
 
 test('failed capture setup cleans up its temporary snapshot copy while preserving the original snapshot',async t=>{
   const {snapshot}=await makeSyntheticSnapshot();
+  const tempRoot=await fs.mkdtemp(path.join(os.tmpdir(),'wardrobe-api-capture-parent-'));
   t.after(()=>fs.rm(snapshot,{recursive:true,force:true}));
-  const before=(await fs.readdir(os.tmpdir())).filter(name=>name.startsWith('wardrobe-api-capture-'));
+  t.after(()=>fs.rm(tempRoot,{recursive:true,force:true}));
   await assert.rejects(
-    createCaptureHarness({snapshot,accessoryFiles:[{id:'missing',file:'outfit-images/does-not-exist.png'}]}),
+    createCaptureHarness({snapshot,tempRoot,accessoryFiles:[{id:'missing',file:'outfit-images/does-not-exist.png'}]}),
     {code:'ENOENT'}
   );
-  const after=(await fs.readdir(os.tmpdir())).filter(name=>name.startsWith('wardrobe-api-capture-'));
-  assert.deepEqual(after.filter(name=>!before.includes(name)),[],'no temporary snapshot copy should survive failed setup');
+  const remaining=await fs.readdir(tempRoot);
+  assert.deepEqual(remaining,[],'no temporary snapshot copy should survive failed setup');
   const library=JSON.parse(await fs.readFile(path.join(snapshot,'library.json'),'utf8'));
   assert.equal(library.length,4,'original snapshot must remain intact');
 });

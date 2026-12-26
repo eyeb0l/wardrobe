@@ -12,9 +12,20 @@ const CONCURRENCY = 6;
 // Local tiles are keyed by the content hash of the bytes just read, so a cached
 // tile can only ever be paired with identical source pixels.
 const localTiles = new Map();
+const localInflight = new Map();
 let localBytes = 0;
+export const localTileCacheStats = () => ({
+  entries: localTiles.size,
+  bytes: localBytes,
+  residentBytes: [...localTiles.values()].reduce((sum, tile) => sum + tile.length, 0),
+});
 function rememberLocal(key, tile) {
   if (tile.length > 1024 * 1024) return;
+  const previous = localTiles.get(key);
+  if (previous) {
+    localBytes -= previous.length;
+    localTiles.delete(key);
+  }
   localTiles.set(key, tile); localBytes += tile.length;
   while (localTiles.size > 1024 || localBytes > 32 * 1024 * 1024) {
     const oldest = localTiles.keys().next().value;
@@ -33,7 +44,21 @@ async function localTile(file, identities) {
   const hash = sha256(bytes), key = `${CONTACT_TILE_RECIPE}:${hash}`;
   let tile = localTiles.get(key);
   if (tile) { localTiles.delete(key); localTiles.set(key, tile); }
-  else rememberLocal(key, tile = await contactThumbnail(bytes));
+  else {
+    let pending = localInflight.get(key);
+    if (!pending) {
+      const work = (async () => {
+        const encoded = await contactThumbnail(bytes);
+        rememberLocal(key, encoded);
+        return encoded;
+      })();
+      localInflight.set(key, work);
+      try { tile = await work; }
+      finally { if (localInflight.get(key) === work) localInflight.delete(key); }
+    } else {
+      tile = await pending;
+    }
+  }
   return { identity, hash, tile: Buffer.from(tile) };
 }
 async function tilesFor(files, { ensureActive, identities }) {

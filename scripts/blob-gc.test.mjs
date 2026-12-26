@@ -56,8 +56,15 @@ test('GC protects live originals, copies and derivatives; only deletes seven-day
   await h.store.withLease(() => h.store.rm(copy));
   assert.equal((await h.store.collectGarbage({ dryRun: true })).unreferenced, 2);
   assert.equal((await h.pg.query('SELECT * FROM wardrobe_blob_gc')).rows.length, 0, 'dry run does not mark anything');
-  assert.equal((await h.store.collectGarbage()).pending, 2);
-  assert.equal((await h.store.collectGarbage()).deleted, 0, 'upload age is not enough: seven days start at first orphan observation');
+  const firstApply = await h.store.collectGarbage();
+  assert.equal(firstApply.unreferenced, 2);
+  assert.equal(firstApply.pending, 2);
+  assert.equal(firstApply.deleted, 0);
+  assert.equal(JSON.parse(await h.store.readFile(`${CLOUD_ROOT}/.blob-gc-state.json`, 'utf8')).result.unreferenced, 2);
+  const secondApply = await h.store.collectGarbage();
+  assert.equal(secondApply.unreferenced, 2, 'previously observed orphans stay counted in unreferenced');
+  assert.equal(secondApply.pending, 2);
+  assert.equal(secondApply.deleted, 0, 'upload age is not enough: seven days start at first orphan observation');
   await h.age();
   assert.equal((await h.store.collectGarbage()).deleted, 2);
   assert.equal(h.objects.size, 4);

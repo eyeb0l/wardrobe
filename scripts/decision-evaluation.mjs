@@ -137,7 +137,7 @@ const percentile = (values, fraction) => values.length ? [...values].sort((a, b)
 function scoreCases(cases, attempts, threshold, rubricVersion) {
   const byCheck = new Map(), rows = [];
   for (const item of cases) {
-    const attempt = attempts[item.id], result = attempt?.result;
+    const attempt = Object.hasOwn(attempts, item.id) ? attempts[item.id] : undefined, result = attempt?.result;
     const predictions = result ? formatImageChecks(item.kind, result, threshold, rubricVersion).checks : [];
     const checks = imageCheckRubric(item.kind, rubricVersion).map(check => {
       const expected = item.expected[check.name], predicted = predictions.find(prediction => prediction.id === check.name)?.state ?? null;
@@ -170,7 +170,10 @@ export function summarizeDecisionEvaluation(ledger) {
   const records = attempts.flatMap(attempt => attempt.usageRecord ? [attempt.usageRecord] : attempt.state !== "blocked" ? [{ source: "provider", dispatchState: "unknown", outcome: attempt.state === "failed" ? "failed" : "unknown", model: ledger.model }] : []);
   const timings = records.map(record => record.elapsedMs).filter(value => Number.isFinite(value));
   const preparation = cases.filter(item => item.requestHash).map(item => item.preparationMs);
-  const combined = cases.flatMap(item => Number.isFinite(ledger.attempts[item.id]?.usageRecord?.elapsedMs) ? [item.preparationMs + ledger.attempts[item.id].usageRecord.elapsedMs] : []);
+  const combined = cases.flatMap(item => {
+    const elapsed = Object.hasOwn(ledger.attempts, item.id) ? ledger.attempts[item.id]?.usageRecord?.elapsedMs : undefined;
+    return Number.isFinite(elapsed) ? [item.preparationMs + elapsed] : [];
+  });
   return { version: 1, generatedAt: now(), model: ledger.model, rubricVersion, manifestHash: ledger.manifestHash, rubricHash: ledger.rubricHash,
     maxCalls: ledger.maxCalls, requestedCases: cases.length, pendingLabelsOrImages: cases.filter(item => !item.ready).map(item => item.id),
     providerUsage: summarizeDecisionUsage(records, ledger.pricing),
@@ -234,7 +237,7 @@ export async function runDecisionEvaluation({ manifestPath, outDir, run = false,
     if (hasStored) insist(object(stored), "Evaluation ledger is invalid; preserve and repair it before continuing.");
     const cases = schedule.map(({ input, evidence, metadata, ...item }) => item);
     const descriptor = { manifestHash, rubricHash, rubricVersion, model, threshold: IMAGE_CHECK_CONFIDENCE, endpointHash: hashEvidence(endpoint), pricing: selectedPricing, cases };
-    const ledger = hasStored ? stored : { version: 1, ...descriptor, maxCalls: maxCalls ?? null, attempts: {}, createdAt: now() };
+    const ledger = hasStored ? stored : { version: 1, ...descriptor, maxCalls: maxCalls ?? null, attempts: Object.create(null), createdAt: now() };
     if (hasStored) {
       insist(ledger.version === 1 && (ledger.rubricVersion ?? IMAGE_CHECK_VERSION) === rubricVersion && ledger.manifestHash === manifestHash && ledger.rubricHash === rubricHash && ledger.model === model
         && ledger.threshold === IMAGE_CHECK_CONFIDENCE
@@ -244,20 +247,21 @@ export async function runDecisionEvaluation({ manifestPath, outDir, run = false,
         && object(attempt) && ["dispatching", "succeeded", "refused", "failed", "blocked"].includes(attempt.state)
         && attempt.requestHash === cases.find(item => item.id === id).requestHash
         && (!["succeeded", "refused"].includes(attempt.state) || attempt.result)), "Evaluation ledger is invalid; preserve and repair it before continuing.");
+      ledger.attempts = Object.assign(Object.create(null), ledger.attempts);
       try { for (const [id, attempt] of Object.entries(ledger.attempts)) if (attempt.result) validateDecisionAnswers(attempt.result, imageCheckRubric(cases.find(item => item.id === id).kind, rubricVersion).map(item => item.question), model); }
       catch { throw new EvaluationError("Recorded answers are invalid; preserve and repair the ledger before continuing."); }
       if (run && ledger.maxCalls !== null) insist(ledger.maxCalls === maxCalls, "A resumed run must keep its original call limit.");
       if (run && ledger.maxCalls === null) ledger.maxCalls = maxCalls;
     }
     if (run) {
-      const pending = schedule.filter(item => !ledger.attempts[item.id]);
+      const pending = schedule.filter(item => !Object.hasOwn(ledger.attempts, item.id));
       const reserved = Object.values(ledger.attempts).filter(attempt => attempt.state !== "blocked").length;
       insist(reserved + pending.length <= ledger.maxCalls, "The frozen run would exceed its call limit. Select a smaller suite in a new output directory.");
     }
     await save(ledgerPath, ledger);
     let newProviderCalls = 0;
     for (const item of run ? schedule : []) {
-      if (ledger.attempts[item.id]) continue; // Sent and uncertain calls are never retried automatically.
+      if (Object.hasOwn(ledger.attempts, item.id)) continue; // Sent and uncertain calls are never retried automatically.
       const attempt = { state: "dispatching", startedAt: now(), requestHash: item.requestHash, result: null, usageRecord: null };
       ledger.attempts[item.id] = attempt;
       // Persist intent before even entering the client. A crash may have sent
@@ -288,6 +292,6 @@ export async function runDecisionEvaluation({ manifestPath, outDir, run = false,
     await save(path.join(outDir, "report.json"), report);
     await privateWrite(path.join(outDir, "report.md"), renderDecisionEvaluation(report));
     return { dryRun: !run, newProviderCalls, reportPath: path.join(outDir, "report.md"), reportJsonPath: path.join(outDir, "report.json"), ledgerPath,
-      plannedCalls: schedule.length, pendingCalls: schedule.filter(item => !ledger.attempts[item.id]).length, ...report };
+      plannedCalls: schedule.length, pendingCalls: schedule.filter(item => !Object.hasOwn(ledger.attempts, item.id)).length, ...report };
   } finally { await rm(lock, { recursive: true, force: true }); }
 }

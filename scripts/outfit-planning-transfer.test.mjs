@@ -28,12 +28,18 @@ async function planningHarness(t, duringPlanning = () => {}) {
   return { ...h, calls, request, job, run: () => plugin.runTask(tasks[0]) };
 }
 
+const isImportedCutout = (file, api = path) => api.basename(api.dirname(String(file))) === "imported";
+
 test("planning reads each cutout once for contact sheets and rechecks only selected inputs before commitment", async (t) => {
+  assert.equal(isImportedCutout("C:\\Users\\alice\\custom-data\\imported\\top-1.png", path.win32), true);
+  assert.equal(isImportedCutout("C:\\Users\\alice\\custom-data\\outfit-images\\original-1.png", path.win32), false);
+  assert.equal(isImportedCutout("/tmp/custom-data/imported/top-1.png", path.posix), true);
+  assert.equal(isImportedCutout("/tmp/custom-data/not-imported/top-1.png", path.posix), false);
   const h = await planningHarness(t);
   const reads = [];
   const storage = { ...fs, async readFile(file, ...args) {
     const bytes = await fs.readFile(file, ...args);
-    if (path.dirname(String(file)).endsWith("/imported")) reads.push({ file: path.basename(file), bytes: bytes.length });
+    if (isImportedCutout(file)) reads.push({ file: path.basename(String(file)), bytes: bytes.length });
     return bytes;
   } };
   assert.equal(await withStorage(storage, h.run), true);

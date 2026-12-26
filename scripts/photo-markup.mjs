@@ -11,8 +11,10 @@ export async function prepareMarkup(dataUrl, photo) {
   const encoded = typeof dataUrl === "string" && dataUrl.match(/^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/)?.[1];
   if (!encoded) throw fail("Marks must be a transparent PNG.");
   if (encoded.length > Math.ceil(MARKUP_BYTES / 3) * 4) throw fail("The marks must be 2 MB or smaller.", 413);
+  const bytes = Buffer.from(encoded, "base64");
+  if (!bytes.length || bytes.length > MARKUP_BYTES) throw fail("The marks must be 2 MB or smaller.", 413);
   try {
-    const markup = await sharp(Buffer.from(encoded, "base64"), { limitInputPixels: 64e6 }).metadata();
+    const markup = await sharp(bytes, { limitInputPixels: 64e6 }).metadata();
     if (markup.format !== "png" || (markup.pages || 1) !== 1 || !markup.hasAlpha) throw fail("Marks must be a transparent PNG.");
     const base = await sharp(photo, { limitInputPixels: 64e6 }).metadata();
     const rotated = base.orientation >= 5 && base.orientation <= 8;
@@ -20,7 +22,7 @@ export async function prepareMarkup(dataUrl, photo) {
     const height = rotated ? base.width : base.height;
     if (width * height > MAX_PIXELS) throw fail("This photo is too large to mark.");
     if (Math.abs(markup.width / markup.height - width / height) > 0.02 * (width / height)) throw fail("The marks don't match this photo. Mark it again.");
-    const { data } = await sharp(Buffer.from(encoded, "base64"), { limitInputPixels: 64e6 }).resize(width, height, { fit: "fill" }).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const { data } = await sharp(bytes, { limitInputPixels: 64e6 }).resize(width, height, { fit: "fill" }).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
     let visible = 0, clear = 0;
     for (let i = 3; i < data.length; i += 4) {
       if (data[i] >= 128) visible++;

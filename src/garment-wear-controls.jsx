@@ -45,7 +45,7 @@ export function GarmentWearControls({ ids, showCount = true, outfits, garmentWea
     {entry ? <>
       <p className="garment-wear-notice" role="status">Wear logged for {formatWearDate(entry.date)}. <button className="garment-wear-link" type="button" disabled={busy || !!unavailable} onClick={() => remove(entry)}>Undo</button></p>
       {saveLook(entry)}
-      <WornLaundry key={entry.id} entry={entry} itemsById={itemsById} busy={busy || !!unavailable} onChange={onAvailabilityChange} wardrobeError={wardrobeError} onRefresh={onRefreshWardrobe} buttonClass="secondary-button" />
+      <WornLaundry key={entry.id} entry={entry} itemsById={itemsById} busy={busy || (!!unavailable && !wardrobeError)} onChange={onAvailabilityChange} wardrobeError={wardrobeError} onRefresh={onRefreshWardrobe} buttonClass="secondary-button" />
     </> : lastId && !error ? <p role="status">The entry for {formatWearDate(lastDate)} is no longer recorded.</p> : null}
     {error ? <p role="alert" className="garment-wear-error">{error}</p> : null}
     {notice ? <p role="status">{notice}</p> : null}
