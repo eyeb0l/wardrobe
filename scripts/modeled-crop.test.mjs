@@ -30,7 +30,7 @@ test("pan and zoom keep portrait, landscape and square crops within the source a
   }
   const left = modeledCrop(1600, 1000, "outfit", { zoom: 1.5, x: 0 });
   const right = modeledCrop(1600, 1000, "outfit", { zoom: 1.5, x: 1 });
-  assert.equal(left.x, 0);
+  assert.deepEqual([left.x, left.width, left.outputWidth], [0, 1000 / 1.5, 666]);
   assert.equal(right.x + right.width, 1600);
 });
 

@@ -24,7 +24,7 @@ test("modeled uploads validate displayed dimensions and normalize JPEG/WebP to m
 });
 
 test("invalid, oversized, undersized, animated and wrong-shaped uploads are rejected", async () => {
-  for (const [width, height, kind] of [[512, 512, "garment"], [900, 600, "outfit"], [300, 200, "garment"], [256, 256, "outfit"]]) {
+  for (const [width, height, kind] of [[1024, 1024, "garment"], [900, 600, "outfit"], [300, 200, "garment"], [256, 256, "outfit"]]) {
     await assert.rejects(normalizeModeledUpload(payload(await image(width, height).png().toBuffer()), kind), { status: 400 });
   }
   for (const input of [{}, null, payload(Buffer.from("not an image")), { imageDataUrl: "data:image/png;base64,!!!" }, payload(Buffer.from('<svg width="900" height="600"/>'))]) {
