@@ -318,7 +318,10 @@ test("clean product shots can still choose extraction", async (t) => {
   assert.equal(extracted.stages.garment.source, "generated");
   assert.equal(h.requests.filter((entry) => entry.type === "edit").length, 1);
   assert.equal(extracted.tidyGarment, false);
-  assert.equal(h.requests.find(entry => entry.type === "edit").form.get("prompt"), buildGarmentPrompt(job.metadata));
+  const prompt = h.requests.find(entry => entry.type === "edit").form.get("prompt");
+  assert.equal(prompt, buildGarmentPrompt(job.metadata));
+  assert.match(prompt, /using the reference's visible viewing angle/);
+  assert.doesNotMatch(prompt, /Gentle garment tidying|gentle correction/);
 });
 
 test("gentle tidying survives restart and regeneration without bypassing garment review", async (t) => {
@@ -419,12 +422,13 @@ test("ordinary photos, multiple items and uncertain classification cannot bypass
   ]) {
     h.setAnalysis(scenario.items, scenario.clean);
     const { jobs } = await h.request("POST", "/api/import/jobs", { imageBase64: scenario.source.toString("base64"), canUseOriginal: true });
+    assert.equal(jobs.length, scenario.items.length);
     for (const job of jobs) {
       assert.equal(job.canUseOriginal, false);
       await h.request("POST", `/api/import/jobs/${job.id}/stages/crop/use-original`, undefined, 409);
     }
   }
-  assert.ok(h.requests.every((entry) => entry.type === "analysis"));
+  assert.deepEqual(h.requests.map((entry) => entry.type), ["analysis", "analysis", "analysis"]);
 });
 
 test("default models complete the import and review flow with ordered PNG references", async (t) => {
@@ -1139,11 +1143,17 @@ test('cleanup acceptance requires the displayed immutable preview and makes no p
 test('optional image preflight examines source and crop without modifying or accepting the job', async t => {
   const charges = [];
   const h = await harness(t, { WARDROBE_DECISIONS_ENABLED: '1' }, async kind => charges.push(kind));
+  h.setAnalysis([dress]); // its padded crop is smaller than the 96 by 128 source
   const { jobs: [job] } = await h.request('POST', '/api/import/jobs', { imageBase64: h.source.toString('base64') });
   const jobFile = path.join(h.root, 'data', 'jobs', job.id, 'job.json');
   const before = await readFile(jobFile, 'utf8');
-  h.setDecisions(body => {
-    assert.equal(body.input[0].content.filter(part => part.type === 'input_image').length, 2);
+  let evidence;
+  h.setDecisions(async body => {
+    evidence = await Promise.all(body.input[0].content.slice(1).map(async part => {
+      if (part.type !== 'input_image') return part.text;
+      const { width, height } = await sharp(Buffer.from(part.image_url.split(',')[1], 'base64')).metadata();
+      return [width, height];
+    }));
     assert.doesNotMatch(JSON.stringify(body), /test-key|identity\.png|model-reference|originalAssetUrl/);
     const result = decisionsResponse(body);
     result.answers[0].choice = 'concern';
@@ -1152,6 +1162,7 @@ test('optional image preflight examines source and crop without modifying or acc
     return Response.json(result);
   });
   const result = await h.request('POST', `/api/import/jobs/${job.id}/preflight`, {});
+  assert.deepEqual(evidence, ['Visual evidence source:', [96, 128], 'Visual evidence target:', [72, 102]]);
   assert.equal(result.status, 'needs-review');
   assert.deepEqual(result.checks.map(check => check.state), ['concern', 'unknown', 'clear']);
   assert.equal(await readFile(jobFile, 'utf8'), before);
@@ -1376,7 +1387,8 @@ test("a marked modelled edit keeps the scene, sends the photo first and clears i
   const editsBefore = h.requests.filter((entry) => entry.type === "edit").length;
 
   await h.request("POST", regenerate, body, 202);
-  await h.waitForStage(job.id, "modeled");
+  const saved = await h.waitForStage(job.id, "modeled");
+  assert.equal(saved.internal.modeledMarkup, undefined, "success clears the stored marks");
   assert.equal(h.requests.filter((entry) => entry.type === "setting").length, plans, "no scene is replanned");
   const edits = h.requests.filter((entry) => entry.type === "edit");
   assert.equal(edits.length, editsBefore + 1);

@@ -64,12 +64,12 @@ async function harness(t, overrides = {}) {
     plugin.configureServer({ middlewares: { use(value) { handler = value; } } });
   }
   await restart();
-  async function request(method, url, payload, extraHeaders = {}) {
+  async function request(method, url, payload, extraHeaders = {}, onEnd) {
     const req = Readable.from(payload === undefined ? [] : [Buffer.from(JSON.stringify(payload))]);
     Object.assign(req, { method, url, headers: { host: "wardrobe.example", "x-forwarded-proto": "https", origin: "https://wardrobe.example", "sec-fetch-site": "same-origin", ...(payload === undefined ? {} : { "content-type": "application/json" }), ...extraHeaders } });
     let result;
     const headers = {};
-    const res = { statusCode: 200, setHeader(key, value) { headers[key.toLowerCase()] = value; }, end(value) { result = Buffer.isBuffer(value) ? value : JSON.parse(value); } };
+    const res = { statusCode: 200, setHeader(key, value) { headers[key.toLowerCase()] = value; }, end(value) { result = Buffer.isBuffer(value) ? value : JSON.parse(value); onEnd?.(); } };
     await handler(req, res, () => assert.fail("Unexpected middleware fallthrough"));
     return { status: res.statusCode, body: result, headers };
   }
@@ -164,15 +164,16 @@ test("HTTP success waits for durable scheduling and failed scheduling remains ma
   const scheduled = new Promise((resolve) => { markScheduled = resolve; });
   let release;
   const durableWrite = new Promise((resolve) => { release = resolve; });
-  const h = await harness(t, { scheduleTask: async () => { markScheduled(); await durableWrite; } });
+  const events = [];
+  const h = await harness(t, { scheduleTask: async () => { markScheduled(); await durableWrite; events.push("scheduled"); } });
   const job = await h.createJob();
-  let responded = false;
-  const pending = h.request("POST", `/api/import/jobs/${job.id}/stages/crop/approve`).then((response) => { responded = true; return response; });
+  const pending = h.request("POST", `/api/import/jobs/${job.id}/stages/crop/approve`, undefined, {}, () => events.push("responded"));
   await scheduled;
-  assert.equal(responded, false, "success cannot precede durable task storage");
+  assert.deepEqual(events, [], "success cannot precede durable task storage");
   assert.equal((await h.loadJob(job.id)).stages.garment.status, "queued");
   release();
   assert.equal((await pending).status, 200);
+  assert.deepEqual(events, ["scheduled", "responded"]);
 
   let failedTask;
   await h.restart({ scheduleTask: async (task) => { failedTask = structuredClone(task); throw new Error("queue unavailable"); } });
@@ -251,8 +252,8 @@ test("provider deadlines abort analysis and image calls without retrying", async
 
 test("cloud reads neither initialize storage nor clean up hidden jobs", async (t) => {
   const h = await harness(t, { readOnly: true });
-  await assert.rejects(access(path.join(h.root, "data")), { code: "ENOENT" });
   assert.deepEqual((await h.request("GET", "/api/import/jobs")).body, []);
+  await assert.rejects(access(path.join(h.root, "data")), { code: "ENOENT" });
   await h.restart({ readOnly: false });
   const job = await h.createJob();
   job.stages.crop.status = "rejected";
@@ -371,7 +372,7 @@ test("modeled approval publishes before completing, and a stale complete job is 
   assert.equal(pending.status, "active");
   assert.equal(pending.stages.modeled.status, "review", "the job stays reviewable rather than hidden");
   assert.equal((await h.request("POST", `/api/import/jobs/${first.id}/stages/modeled/approve`)).status, 200, "re-approval is idempotent");
-  await assert.rejects(access(h.jobPath(first.id)));
+  await assert.rejects(access(h.jobPath(first.id)), { code: "ENOENT" });
 
   // A complete job saved by an older release before its library write.
   const second = await toModeledReview();
