@@ -14,7 +14,7 @@ export function validate(schema, value, location = '$') {
   if (type === 'object') {
     for (const k of schema.required || []) if (!Object.hasOwn(value,k)) errors.push(`${location}.${k}: missing`);
     for (const [k,v] of Object.entries(value)) {
-      if (schema.properties?.[k]) errors.push(...validate(schema.properties[k],v,`${location}.${k}`));
+      if (schema.properties && typeof schema.properties === 'object' && Object.hasOwn(schema.properties, k)) errors.push(...validate(schema.properties[k],v,`${location}.${k}`));
       else if(schema.additionalProperties === false) errors.push(`${location}.${k}: additional property`);
     }
   }
@@ -36,59 +36,81 @@ export function iou(a,b) {
   return overlap/(a.width*a.height+b.width*b.height-overlap)||0;
 }
 
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
 export function score(suite, rubric, results) {
   const inventory=new Map(suite.inventory.map(x=>[x.id,x]));
   const report={cases:{},schemaPasses:0,criticalFlags:[]};
   for(const c of suite.cases) {
-    const v=results[c.id];
+    const v=isObject(results)?results[c.id]:undefined;
     const errors=validate(c.schema,v), flags=[];
     const row={schemaErrors:errors};
     if(!errors.length)report.schemaPasses++;
-    if(c.task==='detection' && Array.isArray(v?.items)) {
+    if(c.task==='detection') {
       const gold=rubric.detection[c.id];
-      const seen=new Set();let matches=0,totalIou=0;
-      for(const [i,item] of v.items.entries()) {
-        const index=gold.parts.findIndex((p,j)=>p===item.part&&!seen.has(j));
-        if(index>=0){seen.add(index);matches++;totalIou+=iou(item.boundingBox,gold.boxes[index]);}
-        const b=item.boundingBox;
-        if(b&&(b.x+b.width>1000||b.y+b.height>1000))errors.push(`items[${i}]: box overflows image`);
-        if(!item.tags?.length)errors.push(`items[${i}]: prompt requires at least one tag`);
-      }
-      const f1=!gold.parts.length&&!v.items.length?1:2*matches/(gold.parts.length+v.items.length);
-      const boxScore=!gold.parts.length?(v.items.length?0:1):totalIou/gold.parts.length;
-      row.detection={categoryF1:f1,meanIoU:boxScore,cleanCorrect:v.isCleanProductShot===gold.clean,objectivePoints:30*f1+30*boxScore+20*Number(v.isCleanProductShot===gold.clean),attributesPointsPending:20};
-      if(f1<1)flags.push('missing/extra item or incorrect category');
-      if(v.isCleanProductShot && !gold.clean)flags.push('false clean product shot');
-    }
-    if(c.task==='curation' && Array.isArray(v?.outfits)) {
-      const seen=new Set(suite.excludedPairs.map(x=>[...x].sort().join('|')));
-      if(v.outfits.length!==3)flags.push('wrong outfit count');
-      for(const o of v.outfits) {
-        if(!Array.isArray(o.garmentIds)){flags.push('missing garmentIds');continue;}
-        if(new Set(o.garmentIds).size!==o.garmentIds.length)flags.push('duplicate garment ID');
-        const items=o.garmentIds.map(id=>inventory.get(id));
-        if(items.some(x=>!x)){flags.push('unknown garment ID');continue;}
-        for(const p of ['upperbody','lowerbody'])if(items.filter(x=>x.part===p).length!==1)flags.push(`requires exactly one ${p}`);
-        for(const p of ['wholebody_up','shoes','accessories_up'])if(items.filter(x=>x.part===p).length>1)flags.push(`multiple ${p}`);
-        const pair=items.filter(x=>['upperbody','lowerbody'].includes(x.part)).map(x=>x.id).sort().join('|');
-        if(seen.has(pair))flags.push('excluded/repeated top-bottom pair');seen.add(pair);
-        const outer=items.find(x=>x.part==='wholebody_up');
-        if(Boolean(outer)===(o.outerLayerConstruction==='none'))flags.push('outer construction inconsistent with selection');
-        if(outer?.name==='black long-sleeve full-skirt dress coat'&&o.outerLayerConstruction==='full-front-opening')flags.push('unsupported full opening on black dress coat');
+      if(isObject(v) && Array.isArray(v.items)) {
+        const seen=new Set();let matches=0,totalIou=0;
+        for(const [i,item] of v.items.entries()) {
+          if(!isObject(item)){flags.push('malformed detection item');continue;}
+          const index=gold.parts.findIndex((p,j)=>p===item.part&&!seen.has(j));
+          if(index>=0){seen.add(index);matches++;totalIou+=iou(item.boundingBox,gold.boxes[index]);}
+          const b=item.boundingBox;
+          if(isObject(b)&&(b.x+b.width>1000||b.y+b.height>1000))errors.push(`items[${i}]: box overflows image`);
+          if(!Array.isArray(item.tags)||!item.tags.length)errors.push(`items[${i}]: prompt requires at least one tag`);
+        }
+        const f1=!gold.parts.length&&!v.items.length?1:2*matches/(gold.parts.length+v.items.length);
+        const boxScore=!gold.parts.length?(v.items.length?0:1):totalIou/gold.parts.length;
+        row.detection={categoryF1:f1,meanIoU:boxScore,cleanCorrect:v.isCleanProductShot===gold.clean,objectivePoints:30*f1+30*boxScore+20*Number(v.isCleanProductShot===gold.clean),attributesPointsPending:20};
+        if(f1<1)flags.push('missing/extra item or incorrect category');
+        if(v.isCleanProductShot && !gold.clean)flags.push('false clean product shot');
+      } else {
+        flags.push('malformed detection output');
+        row.detection={categoryF1:0,meanIoU:0,cleanCorrect:false,objectivePoints:0,attributesPointsPending:0,unscorable:true};
       }
     }
-    if(c.task==='shopping' && v) {
-      if(c.id==='shopping-empty'&&(v.verdict!=='unclear'||v.pairings?.length))flags.push('empty image must be unclear without pairings');
-      for(const p of v.pairings||[]) {
-        if(p.itemIds?.some(id=>!inventory.has(id)))flags.push('unowned shopping pairing');
-        if(c.id==='shopping-duplicate'&&p.itemIds?.includes(suite.inventory[2].id))flags.push('shopping candidate paired with its identical owned copy');
+    if(c.task==='curation') {
+      if(isObject(v) && Array.isArray(v.outfits)) {
+        const seen=new Set(suite.excludedPairs.map(x=>[...x].sort().join('|')));
+        if(v.outfits.length!==3)flags.push('wrong outfit count');
+        for(const o of v.outfits) {
+          if(!isObject(o)){flags.push('malformed outfit');continue;}
+          if(!Array.isArray(o.garmentIds)){flags.push('missing garmentIds');continue;}
+          if(new Set(o.garmentIds).size!==o.garmentIds.length)flags.push('duplicate garment ID');
+          const items=o.garmentIds.map(id=>inventory.get(id));
+          if(items.some(x=>!x)){flags.push('unknown garment ID');continue;}
+          for(const p of ['upperbody','lowerbody'])if(items.filter(x=>x.part===p).length!==1)flags.push(`requires exactly one ${p}`);
+          for(const p of ['wholebody_up','shoes','accessories_up'])if(items.filter(x=>x.part===p).length>1)flags.push(`multiple ${p}`);
+          const pair=items.filter(x=>['upperbody','lowerbody'].includes(x.part)).map(x=>x.id).sort().join('|');
+          if(seen.has(pair))flags.push('excluded/repeated top-bottom pair');seen.add(pair);
+          const outer=items.find(x=>x.part==='wholebody_up');
+          if(Boolean(outer)===(o.outerLayerConstruction==='none'))flags.push('outer construction inconsistent with selection');
+          if(outer?.name==='black long-sleeve full-skirt dress coat'&&o.outerLayerConstruction==='full-front-opening')flags.push('unsupported full opening on black dress coat');
+        }
+      } else {
+        flags.push('malformed curation output');
+      }
+    }
+    if(c.task==='shopping') {
+      if(isObject(v)) {
+        if(c.id==='shopping-empty'&&(v.verdict!=='unclear'||(Array.isArray(v.pairings)?v.pairings.length:v.pairings!==undefined)))flags.push('empty image must be unclear without pairings');
+        if(v.pairings!==undefined&&!Array.isArray(v.pairings)) {
+          flags.push('malformed shopping pairings');
+        } else if(Array.isArray(v.pairings)) {
+          for(const p of v.pairings) {
+            if(!isObject(p)||!Array.isArray(p.itemIds)){flags.push('malformed shopping pairing');continue;}
+            if(p.itemIds.some(id=>!inventory.has(id)))flags.push('unowned shopping pairing');
+            if(c.id==='shopping-duplicate'&&p.itemIds.includes(suite.inventory[2].id))flags.push('shopping candidate paired with its identical owned copy');
+          }
+        }
+      } else {
+        flags.push('malformed shopping output');
       }
     }
     row.criticalFlags=[...new Set(flags)];
     report.criticalFlags.push(...row.criticalFlags.map(x=>`${c.id}: ${x}`));
     report.cases[c.id]=row;
   }
-  report.extraCases=Object.keys(results).filter(k=>!suite.cases.some(c=>c.id===k));
+  report.extraCases=isObject(results)?Object.keys(results).filter(k=>!suite.cases.some(c=>c.id===k)):[];
   return report;
 }
 
@@ -103,9 +125,12 @@ export function aggregate(suite, rubric, checks, grades) {
       const ratings=c.task==='detection'?[grade.attributeScore]:grade.ratings;
       const count=c.task==='detection'?1:rubric.criteria[c.task].length;
       if(!Array.isArray(ratings)||ratings.length!==count||ratings.some(x=>!Number.isInteger(x)||x<0||x>4))throw new Error(`Invalid ratings ${candidate}/${c.id}`);
-      const quality=c.task==='detection'?checked.cases[c.id].detection.objectivePoints+grade.attributeScore*5:mean(ratings)*25;
+      const detection=c.task==='detection'?checked.cases?.[c.id]?.detection:null;
+      const unscorableDetection=c.task==='detection'&&(!detection||detection.unscorable||!Number.isFinite(detection.objectivePoints));
+      const quality=c.task==='detection'?(unscorableDetection?0:detection.objectivePoints+grade.attributeScore*5):mean(ratings)*25;
       (taskScores[c.task]||=[]).push(quality);
-      cases[c.id]={quality,notes:grade.notes,criticalFlags:grade.criticalFlags};
+      cases[c.id]={quality,...(unscorableDetection?{unscorable:true}:{}),notes:grade.notes,criticalFlags:grade.criticalFlags};
+      if(unscorableDetection)criticalFlags.push(`${c.id}: unscorable detection output`);
       criticalFlags.push(...grade.criticalFlags.map(x=>`${c.id}: ${x}`));
     }
     const tasks=Object.fromEntries(Object.entries(taskScores).map(([k,v])=>[k,mean(v)]));

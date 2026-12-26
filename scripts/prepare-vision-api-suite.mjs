@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { Readable } from 'node:stream';
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { wardrobeImportApi } from './import-job-api.mjs';
 import { wardrobeOutfitApi } from './outfit-api.mjs';
@@ -40,83 +41,145 @@ export async function send(plugin, method, url, payload) {
   return {status:res.statusCode,body};
 }
 
+const TASK_FORMATS = Object.freeze({
+  detection: 'wardrobe_items',
+  curation: 'wardrobe_outfits',
+  shopping: 'wardrobe_shopping_assessment',
+  scene: 'wardrobe_modeled_setting',
+  accessories: 'outfit_accessories',
+});
+
+async function loadPlaywright({ projectRoot = process.cwd(), playwrightModule } = {}) {
+  const override = playwrightModule || process.env.VISION_EVAL_PLAYWRIGHT_MODULE;
+  let mod;
+  if (override) {
+    mod = await import(override.startsWith('file://') ? override : pathToFileURL(path.resolve(override)).href);
+  } else {
+    try {
+      const requireFromProject = createRequire(path.join(path.resolve(projectRoot), 'package.json'));
+      mod = await import(pathToFileURL(requireFromProject.resolve('@playwright/test')).href);
+    } catch {
+      mod = await import('@playwright/test');
+    }
+  }
+  return mod?.chromium ? mod : mod?.default ?? mod;
+}
+
 export async function browserPreparer({projectRoot=process.cwd(),playwrightModule}={}) {
-  const location = playwrightModule || process.env.VISION_EVAL_PLAYWRIGHT_MODULE || '/Users/iris/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs';
-  const { chromium } = await import(pathToFileURL(location).href);
+  const { chromium } = await loadPlaywright({ projectRoot, playwrightModule });
   const browser = await chromium.launch({headless:true});
-  const page = await browser.newPage();
-  await page.route('**/*', route => route.abort());
-  const source = await fs.readFile(path.join(projectRoot,'src/image-upload.mjs'),'utf8');
-  const moduleUrl = `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
-  return {
-    version:browser.version(),
-    async prepare(file,shopping=false) {
-      const original = await fs.readFile(file);
-      const result = await page.evaluate(async ({encoded,moduleUrl,shopping}) => {
-        const module = await import(moduleUrl);
-        const bytes = Uint8Array.from(atob(encoded),x=>x.charCodeAt(0));
-        const result = await module.prepareUploadImage(new File([bytes],'fixture'),shopping ? {preserveSmall:false,maxEdge:1600} : undefined);
-        const {blob,...serializable} = result;
-        return serializable;
-      },{encoded:original.toString('base64'),moduleUrl,shopping});
-      return {...result,originalSha256:sha256(original)};
-    },
-    close:()=>browser.close(),
-  };
+  try {
+    const page = await browser.newPage();
+    await page.route('**/*', route => route.abort());
+    const source = await fs.readFile(path.join(projectRoot,'src/image-upload.mjs'),'utf8');
+    const moduleUrl = `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
+    return {
+      version:browser.version(),
+      async prepare(file,shopping=false) {
+        const original = await fs.readFile(file);
+        const result = await page.evaluate(async ({encoded,moduleUrl,shopping}) => {
+          const module = await import(moduleUrl);
+          const bytes = Uint8Array.from(atob(encoded),x=>x.charCodeAt(0));
+          const result = await module.prepareUploadImage(new File([bytes],'fixture'),shopping ? {preserveSmall:false,maxEdge:1600} : undefined);
+          const {blob,...serializable} = result;
+          return serializable;
+        },{encoded:original.toString('base64'),moduleUrl,shopping});
+        return {...result,originalSha256:sha256(original)};
+      },
+      close:()=>browser.close(),
+    };
+  } catch (error) {
+    try { await browser.close(); } catch {}
+    throw error;
+  }
 }
 
 export async function createCaptureHarness({snapshot,accessoryFiles=[]}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(),'wardrobe-api-capture-'));
-  const data = path.join(root,'data');
-  await fs.cp(snapshot,data,{recursive:true});
-  await fs.mkdir(path.join(data,'outfit-images'),{recursive:true});
-  for (const entry of accessoryFiles) {
-    const source=path.isAbsolute(entry.file)?entry.file:path.join(snapshot,entry.file);
-    const destination=path.join(data,'outfit-images',path.basename(entry.image||entry.file));
-    if(path.resolve(source)!==path.resolve(destination)) await fs.copyFile(source,destination);
+  let imports, outfits, shopping;
+  try {
+    const data = path.join(root,'data');
+    await fs.cp(snapshot,data,{recursive:true});
+    await fs.mkdir(path.join(data,'outfit-images'),{recursive:true});
+    for (const entry of accessoryFiles) {
+      const source=path.isAbsolute(entry.file)?entry.file:path.join(snapshot,entry.file);
+      const destination=path.join(data,'outfit-images',path.basename(entry.image||entry.file));
+      if(path.resolve(source)!==path.resolve(destination)) await fs.copyFile(source,destination);
+    }
+    const env = {
+      OPENAI_API_KEY:'offline-fixture-key',
+      OPENAI_API_BASE_URL:BASE,
+      OPENAI_DETECTION_MODEL:'gpt-5.6-luna',
+      OPENAI_VISION_MODEL:'gpt-5.6-luna',
+      OPENAI_IMAGE_MODEL:'offline-image-disabled',
+      OPENAI_MODELED_MODEL:'offline-image-disabled',
+      WARDROBE_DATA_DIR:'data',
+      WARDROBE_MODEL_REFERENCE:'data/model-reference.png',
+      // Pin single-request shopping assessment so ambient Decisions flags cannot
+      // capture a preliminary context-extraction or shortlist request instead.
+      WARDROBE_DECISIONS_ENABLED:'0',
+      WARDROBE_DECISIONS_SHOPPING_OVERLAP_ENABLED:'0',
+    };
+    const captures = [], scheduled = [];
+    const transport = async (url,options) => {
+      if (url !== `${BASE}/responses`) throw new Error(`Forbidden transport endpoint: ${url}`);
+      if (options.headers.Authorization !== 'Bearer offline-fixture-key') throw new Error('Fixture credential mismatch');
+      captures.push(JSON.parse(options.body));
+      // A terminal provider error ends production execution before any generation.
+      return Response.json({error:{message:'Offline fixture captured; do not retry'}},{status:400});
+    };
+    const beforePaidCall = kind => { if(kind !== 'text') throw new Error('Image generation is forbidden'); };
+    const scheduleTask = task => { scheduled.push(task); };
+    imports = wardrobeImportApi({env,serverless:true,scheduleTask,beforePaidCall});
+    outfits = wardrobeOutfitApi({env,serverless:true,scheduleTask,beforePaidCall,fetch:transport});
+    shopping = wardrobeShoppingApi({env,fetch:transport,beforePaidCall,timeoutMs:120000});
+    for (const plugin of [imports,outfits,shopping]) await plugin.configResolved({root});
+    async function capture(action, expectedFormat) {
+      const count = captures.length;
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = transport;
+      try { await action(); }
+      finally { globalThis.fetch = originalFetch; }
+      if (captures.length !== count + 1) throw new Error(`Expected exactly one captured request; got ${captures.length-count}`);
+      const captured = captures.at(-1);
+      if (expectedFormat && captured?.text?.format?.name !== expectedFormat) {
+        throw new Error(`Expected captured format ${expectedFormat}; got ${captured?.text?.format?.name ?? 'none'}`);
+      }
+      return captured;
+    }
+    return {root,data,imports,outfits,shopping,
+      captureDetection: imageDataUrl => capture(()=>send(imports,'POST','/api/import/jobs',{imageDataUrl}), TASK_FORMATS.detection),
+      captureShopping: (image,notes,wardrobeItems) => capture(()=>send(shopping,'POST','/api/shopping/analyze',{image,notes,wardrobeItems,modelReferenceId:'default'}), TASK_FORMATS.shopping),
+      captureCuration: direction => capture(async()=>{
+        const created = await send(outfits,'POST','/api/outfits/jobs',{count:3,direction,modelReferenceId:'default'});
+        if(created.status !== 202) throw new Error(`Curation setup: ${JSON.stringify(created)}`);
+        await outfits.runTask(scheduled.pop());
+      }, TASK_FORMATS.curation),
+      captureScene: (item,direction='') => capture(async()=>{
+        const created = await send(imports,'POST',`/api/import/wardrobe/${item.id}/modeled`,{});
+        if(created.status !== 200) throw new Error(`Scene setup: ${JSON.stringify(created)}`);
+        const generated = await send(imports,'POST',`/api/import/jobs/${created.body.id}/stages/modeled/regenerate`,{prompt:direction,modelReferenceId:'default'});
+        if(generated.status !== 202) throw new Error(`Scene setup: ${JSON.stringify(generated)}`);
+        await imports.runTask(scheduled.pop());
+      }, TASK_FORMATS.scene),
+      captureAccessories: id => capture(()=>send(outfits,'POST',`/api/outfits/${id}/accessories`,{}), TASK_FORMATS.accessories),
+      async close(){
+        try {
+          try { await outfits?.closeBundle?.(); } catch {}
+          try { await shopping?.closeBundle?.(); } catch {}
+          try { await imports?.closeBundle?.(); } catch {}
+        } finally {
+          await fs.rm(root,{recursive:true,force:true});
+        }
+      },
+    };
+  } catch (error) {
+    try { await outfits?.closeBundle?.(); } catch {}
+    try { await shopping?.closeBundle?.(); } catch {}
+    try { await imports?.closeBundle?.(); } catch {}
+    try { await fs.rm(root,{recursive:true,force:true}); } catch {}
+    throw error;
   }
-  const env = { OPENAI_API_KEY:'offline-fixture-key', OPENAI_API_BASE_URL:BASE, OPENAI_DETECTION_MODEL:'gpt-5.6-luna', OPENAI_VISION_MODEL:'gpt-5.6-luna', OPENAI_IMAGE_MODEL:'offline-image-disabled', OPENAI_MODELED_MODEL:'offline-image-disabled', WARDROBE_DATA_DIR:'data', WARDROBE_MODEL_REFERENCE:'data/model-reference.png' };
-  const captures = [], scheduled = [];
-  const transport = async (url,options) => {
-    if (url !== `${BASE}/responses`) throw new Error(`Forbidden transport endpoint: ${url}`);
-    if (options.headers.Authorization !== 'Bearer offline-fixture-key') throw new Error('Fixture credential mismatch');
-    captures.push(JSON.parse(options.body));
-    // A terminal provider error ends production execution before any generation.
-    return Response.json({error:{message:'Offline fixture captured; do not retry'}},{status:400});
-  };
-  const beforePaidCall = kind => { if(kind !== 'text') throw new Error('Image generation is forbidden'); };
-  const scheduleTask = task => { scheduled.push(task); };
-  const imports = wardrobeImportApi({env,serverless:true,scheduleTask,beforePaidCall});
-  const outfits = wardrobeOutfitApi({env,serverless:true,scheduleTask,beforePaidCall,fetch:transport});
-  const shopping = wardrobeShoppingApi({env,fetch:transport,beforePaidCall,timeoutMs:120000});
-  for (const plugin of [imports,outfits,shopping]) await plugin.configResolved({root});
-  async function capture(action) {
-    const count = captures.length;
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = transport;
-    try { await action(); }
-    finally { globalThis.fetch = originalFetch; }
-    if (captures.length !== count + 1) throw new Error(`Expected exactly one captured request; got ${captures.length-count}`);
-    return captures.at(-1);
-  }
-  return {root,data,imports,outfits,shopping,
-    captureDetection: imageDataUrl => capture(()=>send(imports,'POST','/api/import/jobs',{imageDataUrl})),
-    captureShopping: (image,notes,wardrobeItems) => capture(()=>send(shopping,'POST','/api/shopping/analyze',{image,notes,wardrobeItems,modelReferenceId:'default'})),
-    captureCuration: direction => capture(async()=>{
-      const created = await send(outfits,'POST','/api/outfits/jobs',{count:3,direction,modelReferenceId:'default'});
-      if(created.status !== 202) throw new Error(`Curation setup: ${JSON.stringify(created)}`);
-      await outfits.runTask(scheduled.pop());
-    }),
-    captureScene: (item,direction='') => capture(async()=>{
-      const created = await send(imports,'POST',`/api/import/wardrobe/${item.id}/modeled`,{});
-      if(created.status !== 200) throw new Error(`Scene setup: ${JSON.stringify(created)}`);
-      const generated = await send(imports,'POST',`/api/import/jobs/${created.body.id}/stages/modeled/regenerate`,{prompt:direction,modelReferenceId:'default'});
-      if(generated.status !== 202) throw new Error(`Scene setup: ${JSON.stringify(generated)}`);
-      await imports.runTask(scheduled.pop());
-    }),
-    captureAccessories: id => capture(()=>send(outfits,'POST',`/api/outfits/${id}/accessories`,{})),
-    async close(){await outfits.closeBundle();shopping.closeBundle();await fs.rm(root,{recursive:true,force:true});},
-  };
 }
 
 export async function externalizeRequest(request,out,imageHashes) {
@@ -151,7 +214,11 @@ export async function prepareSuite({snapshot,retailerManifest,accessoryManifest,
   const harness=await createCaptureHarness({snapshot,accessoryFiles});
   let browser;
   const cases=[],imageHashes={},preprocessing=[];
-  async function add(spec,request) {cases.push({...spec,capturedRequestSha256:sha256(JSON.stringify(request)),request:await externalizeRequest(request,out,imageHashes)});}
+  async function add(spec,request) {
+    const expectedFormat=TASK_FORMATS[spec.task];
+    if(expectedFormat&&request?.text?.format?.name!==expectedFormat)throw new Error(`Expected captured format ${expectedFormat} for ${spec.task}; got ${request?.text?.format?.name??'none'}`);
+    cases.push({...spec,capturedRequestSha256:sha256(JSON.stringify(request)),request:await externalizeRequest(request,out,imageHashes)});
+  }
   try {
     for(const [i,direction] of CURATION_BRIEFS.entries()) await add({id:`curation-${String(i+1).padStart(2,'0')}`,task:'curation',split:i<2?'screen':'confirm',family:`curation-context-${i<2?'screen':'confirm'}`,timeoutMs:210000,direction,annotations:{expectedCount:3,excludedPairs,inventoryIds:library.filter(x=>x.part!=='dresses').map(x=>x.id)}},await harness.captureCuration(direction));
     for(const [i,name] of SCENE_NAMES.entries()) {

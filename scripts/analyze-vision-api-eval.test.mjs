@@ -88,3 +88,28 @@ test('scoring rejects a perfect-looking response when the runner reports an unex
   const rejected = evaluateAttempt(c, { ...attempt, failure: 'unexpected_model' }, {}, grade);
   assert.equal(rejected.accepted, false); assert.equal(rejected.completed, false); assert.equal(rejected.quality, 0);
 });
+
+test('CLI analysis accepts both confirm and confirmation splits while excluding screen, screening and diagnostic cases', async t => {
+  const allConfirm = fixtureCases();
+  const mixedSplits = allConfirm.map((c, index) => ({ ...c, split: index % 2 === 0 ? 'confirmation' : 'confirm' }));
+  const extras = [
+    { id: 'screen-1', task: 'detection', split: 'screen', family: 'screen-fam' },
+    { id: 'screening-1', task: 'shopping', split: 'screening', family: 'screening-fam' },
+    { id: 'diagnostic-1', task: 'scene', split: 'diagnostic', family: 'diag-fam' },
+  ];
+  const makeRows = cases => [
+    ...cases.flatMap((c, i) => [row(c, 'luna-medium', 1, i % 2 === 0, i % 2 === 0 ? 80 : 40), row(c, 'sol-low', 1, true, 100)]),
+    ...extras.flatMap(c => [row(c, 'luna-medium', 1, true, 100), row(c, 'sol-low', 1, false, 0)]),
+  ];
+  const baselineResult = await analyze(t, [...allConfirm, ...extras], makeRows(allConfirm));
+  const mixedResult = await analyze(t, [...mixedSplits, ...extras], makeRows(mixedSplits));
+  assert.equal(mixedResult.matchedCases, 5);
+  assert.equal(mixedResult.matchedCalls, 10);
+  assert.equal(mixedResult.completeTaskCoverage, true);
+  assert.equal(mixedResult.bootstrap.draws, baselineResult.bootstrap.draws);
+  close(mixedResult.differences.acceptance, baselineResult.differences.acceptance);
+  close(mixedResult.differences.quality, baselineResult.differences.quality);
+  assert.deepEqual(mixedResult.differences.acceptance95, baselineResult.differences.acceptance95);
+  assert.deepEqual(mixedResult.differences.quality95, baselineResult.differences.quality95);
+  assert.deepEqual(mixedResult.cases.map(c => c.id), allConfirm.map(c => c.id));
+});

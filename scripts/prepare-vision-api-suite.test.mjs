@@ -5,7 +5,22 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import sharp from 'sharp';
-import {createCaptureHarness,externalizeRequest} from './prepare-vision-api-suite.mjs';
+import {browserPreparer,createCaptureHarness,externalizeRequest} from './prepare-vision-api-suite.mjs';
+
+async function makeSyntheticSnapshot() {
+  const snapshot=await fs.mkdtemp(path.join(os.tmpdir(),'vision-capture-test-'));
+  const ids=Array.from({length:4},(_,i)=>`import-00000000-0000-4000-8000-${String(i+1).padStart(12,'0')}`);
+  const image=await sharp({create:{width:100,height:160,channels:3,background:'#a98765'}}).png().toBuffer();
+  const jpeg=await sharp(image).jpeg().toBuffer();
+  await fs.mkdir(path.join(snapshot,'imported'));await fs.mkdir(path.join(snapshot,'outfit-images'));
+  const items=ids.map((id,i)=>({id,name:`Test garment ${i}`,part:i<2?'upperbody':'lowerbody',color:'#a98765',secondaryColor:null,tags:['plain'],image:`/api/import/library/${id}-garment.png`}));
+  for(const item of items)await fs.writeFile(path.join(snapshot,'imported',`${item.id}-garment.png`),image);
+  await fs.writeFile(path.join(snapshot,'library.json'),JSON.stringify(items));
+  await fs.writeFile(path.join(snapshot,'model-reference.png'),image);
+  await fs.writeFile(path.join(snapshot,'outfit-images','example.png'),image);
+  await fs.writeFile(path.join(snapshot,'outfits.json'),JSON.stringify({version:1,outfits:[{id:'example',name:'Example',image:'outfit-images/example.png',status:'accepted',garmentIds:[ids[0],ids[2]],setting:'Plain room',occasion:['casual'],reason:'Example'}]}));
+  return {snapshot,ids,image,jpeg,items};
+}
 
 test('all five requests are captured through production middleware before generation',async()=>{
   const snapshot=await fs.mkdtemp(path.join(os.tmpdir(),'vision-capture-test-'));
@@ -53,4 +68,85 @@ test('externalized production images round-trip byte-for-byte and preserve detai
   assert.equal(hashes[image.image_path],createHash('sha256').update(bytes).digest('hex'));
   assert.ok(original.input[0].content[1].image_url);
  }finally{await fs.rm(out,{recursive:true,force:true});}
+});
+
+test('shopping capture pins single-assessment mode even when Decisions overlap flags are exported',async t=>{
+  const {snapshot,jpeg,items}=await makeSyntheticSnapshot();
+  t.after(()=>fs.rm(snapshot,{recursive:true,force:true}));
+  const candidate=`data:image/jpeg;base64,${jpeg.toString('base64')}`;
+  const prevDecisions=process.env.WARDROBE_DECISIONS_ENABLED;
+  const prevOverlap=process.env.WARDROBE_DECISIONS_SHOPPING_OVERLAP_ENABLED;
+  t.after(()=>{
+    if(prevDecisions===undefined)delete process.env.WARDROBE_DECISIONS_ENABLED;
+    else process.env.WARDROBE_DECISIONS_ENABLED=prevDecisions;
+    if(prevOverlap===undefined)delete process.env.WARDROBE_DECISIONS_SHOPPING_OVERLAP_ENABLED;
+    else process.env.WARDROBE_DECISIONS_SHOPPING_OVERLAP_ENABLED=prevOverlap;
+  });
+  for(const flagsEnabled of [false,true]){
+    if(flagsEnabled){
+      process.env.WARDROBE_DECISIONS_ENABLED='1';
+      process.env.WARDROBE_DECISIONS_SHOPPING_OVERLAP_ENABLED='1';
+    }else{
+      delete process.env.WARDROBE_DECISIONS_ENABLED;
+      delete process.env.WARDROBE_DECISIONS_SHOPPING_OVERLAP_ENABLED;
+    }
+    const harness=await createCaptureHarness({snapshot});
+    try{
+      for(const notes of ['','Assess the top']){
+        const shopping=await harness.captureShopping(candidate,notes,items);
+        assert.equal(shopping.text.format.name,'wardrobe_shopping_assessment');
+        assert.ok(shopping.text.format.schema.required.includes('watchOuts'));
+        assert.ok(shopping.text.format.schema.required.includes('pairings'));
+        const images=shopping.input.flatMap(x=>x.content).filter(x=>x.type==='input_image');
+        assert.ok(images.length>=3,'expected candidate, person reference, and wardrobe contact sheet');
+      }
+    }finally{await harness.close();}
+  }
+});
+
+test('browserPreparer defaults to project Playwright dependency and honors explicit module overrides',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'vision-browser-prep-'));
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  const jpgPath=path.join(dir,'sample.jpg');
+  const jpgBytes=await sharp({create:{width:120,height:180,channels:3,background:'#446688'}}).jpeg({quality:85}).toBuffer();
+  await fs.writeFile(jpgPath,jpgBytes);
+
+  const prevOverride=process.env.VISION_EVAL_PLAYWRIGHT_MODULE;
+  delete process.env.VISION_EVAL_PLAYWRIGHT_MODULE;
+  t.after(()=>{
+    if(prevOverride===undefined)delete process.env.VISION_EVAL_PLAYWRIGHT_MODULE;
+    else process.env.VISION_EVAL_PLAYWRIGHT_MODULE=prevOverride;
+  });
+
+  const preparer=await browserPreparer({projectRoot:process.cwd()});
+  try{
+    assert.ok(typeof preparer.version==='string'&&preparer.version.length>0);
+    const prepared=await preparer.prepare(jpgPath,true);
+    assert.match(prepared.dataUrl,/^data:image\/jpeg;base64,/);
+    assert.equal(prepared.originalSha256,createHash('sha256').update(jpgBytes).digest('hex'));
+  }finally{await preparer.close();}
+
+  // Verify explicit playwrightModule override is honored.
+  const mockModule=path.join(dir,'mock-playwright.mjs');
+  await fs.writeFile(mockModule,`export const chromium = { async launch() { return { version: () => 'mock-chromium-1', async newPage() { return { async route() {}, async evaluate() { return { dataUrl: 'data:image/jpeg;base64,AA==', width: 1, height: 1 }; } }; }, async close() {} }; } };\n`);
+  const custom=await browserPreparer({projectRoot:process.cwd(),playwrightModule:mockModule});
+  try{
+    assert.equal(custom.version,'mock-chromium-1');
+    const out=await custom.prepare(jpgPath,false);
+    assert.equal(out.dataUrl,'data:image/jpeg;base64,AA==');
+  }finally{await custom.close();}
+});
+
+test('failed capture setup cleans up its temporary snapshot copy while preserving the original snapshot',async t=>{
+  const {snapshot}=await makeSyntheticSnapshot();
+  t.after(()=>fs.rm(snapshot,{recursive:true,force:true}));
+  const before=(await fs.readdir(os.tmpdir())).filter(name=>name.startsWith('wardrobe-api-capture-'));
+  await assert.rejects(
+    createCaptureHarness({snapshot,accessoryFiles:[{id:'missing',file:'outfit-images/does-not-exist.png'}]}),
+    {code:'ENOENT'}
+  );
+  const after=(await fs.readdir(os.tmpdir())).filter(name=>name.startsWith('wardrobe-api-capture-'));
+  assert.deepEqual(after.filter(name=>!before.includes(name)),[],'no temporary snapshot copy should survive failed setup');
+  const library=JSON.parse(await fs.readFile(path.join(snapshot,'library.json'),'utf8'));
+  assert.equal(library.length,4,'original snapshot must remain intact');
 });

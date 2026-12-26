@@ -153,12 +153,20 @@ export function summary(rows) {
   }
   return result;
 }
+export function isUnsentReservation(attempt) {
+  return attempt?.dispatchState==='not_sent'&&(!attempt.status||attempt.status==='reserved');
+}
+
+export function scoreLedger(suite, ledger, gold, grades) {
+  const rows=Object.values(ledger.attempts).filter(a=>!isUnsentReservation(a)).map(a=>{const c=suite.cases.find(x=>x.id===a.caseId);if(!c)throw Error('Unknown case');return {attemptId:a.id,...evaluateAttempt(c,a,gold.cases[c.id],grades[a.id],suite.inventory)};});
+  return {rows,summary:summary(rows)};
+}
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
  const [suiteFile,ledgerFile,goldFile,gradeFile,outFile]=process.argv.slice(2);
  if(!outFile)throw Error('Usage: node scripts/score-vision-api-eval.mjs SUITE LEDGER GOLD GRADES OUTPUT');
  const read=async p=>JSON.parse(await fs.readFile(p,'utf8'));
  const [suite,ledger,gold,grades]=await Promise.all([suiteFile,ledgerFile,goldFile,gradeFile].map(read));
- const rows=Object.values(ledger.attempts).map(a=>{const c=suite.cases.find(x=>x.id===a.caseId);if(!c)throw Error('Unknown case');return {attemptId:a.id,...evaluateAttempt(c,a,gold.cases[c.id],grades[a.id],suite.inventory)};});
- await fs.writeFile(outFile,JSON.stringify({rows,summary:summary(rows)},null,2));
- console.log(JSON.stringify(summary(rows),null,2));
+ const scored=scoreLedger(suite,ledger,gold,grades);
+ await fs.writeFile(outFile,JSON.stringify(scored,null,2));
+ console.log(JSON.stringify(scored.summary,null,2));
 }

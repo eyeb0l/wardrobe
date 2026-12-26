@@ -3,9 +3,11 @@ import path from "node:path";
 import { orderDiscovery } from "../shared/outfit-discovery.mjs";
 import { canonicalDiscoveryCandidates, discoveryBatches, maximumBatchedDiscoveryCalls, promoteDiscoveryBatch, rankBatchedDiscovery, rankDiscovery } from "./discovery-ranking.mjs";
 import { loadDiscoverySubject } from "./outfit-discovery-api.mjs";
+import { decisionImageIdentity } from "./decision-images.mjs";
 import { shuffledCandidates } from "./discovery-sensitivity.mjs";
 
 const insist = (value, message) => { if (!value) throw new Error(message); };
+export const MAX_COMPARISON_CALLS = 1000;
 export const COMPARISON_PROTOCOL = Object.freeze({ version: 1, methods: ["absolute", "current", "shuffled-consensus"],
   repeats: 2, currentSeeds: [null, 1, 2], consensusSeeds: [[1, 2, 3], [11, 12, 13]],
   shortlistLimit: 12, suitabilityCutoff: .5, relevantGrade: 2, k: 3,
@@ -25,11 +27,67 @@ export function maximumComparisonCalls(count) {
   return perRepeat * COMPARISON_PROTOCOL.repeats;
 }
 
+export function assertComparisonFeasible(candidateCounts) {
+  const totalCalls = candidateCounts.reduce((sum, count) => sum + maximumComparisonCalls(count), 0);
+  if (totalCalls <= MAX_COMPARISON_CALLS) return totalCalls;
+  const perCase = Math.max(...candidateCounts.map(count => maximumComparisonCalls(count)));
+  const maxBriefs = Math.floor(MAX_COMPARISON_CALLS / perCase);
+  const maxCandidates = Math.max(...candidateCounts);
+  throw new Error(
+    maxBriefs >= 1
+      ? `Comparison requires up to ${totalCalls} provider calls, exceeding the ${MAX_COMPARISON_CALLS}-call cap. Use at most ${maxBriefs} brief${maxBriefs === 1 ? "" : "s"} for ${maxCandidates} saved looks, or split additional briefs into a separate comparison.`
+      : `Comparison requires up to ${totalCalls} provider calls, exceeding the ${MAX_COMPARISON_CALLS}-call cap.`
+  );
+}
+
+export function comparisonImageKey(dataDir, file) {
+  const relative = path.relative(path.resolve(dataDir), path.resolve(file)).split(path.sep).join("/");
+  insist(relative && !relative.startsWith("../") && relative !== ".." && !path.isAbsolute(relative), "Image must reside inside the comparison snapshot.");
+  return relative;
+}
+
+function collectSubjectImageFiles(subjects) {
+  const files = new Set();
+  for (const subject of subjects) {
+    for (const candidate of subject.candidates) {
+      const outfitFile = subject.source.outfitFiles.get(candidate.id);
+      insist(outfitFile, `Missing saved look image for ${candidate.id}.`);
+      files.add(outfitFile);
+      for (const piece of candidate.garments || []) {
+        const itemFile = subject.source.itemFiles.get(piece.id);
+        insist(itemFile, `Missing garment image for ${piece.id}.`);
+        files.add(itemFile);
+      }
+    }
+  }
+  return [...files];
+}
+
+async function freezeComparisonImages(dataDir, subjects) {
+  const resolved = path.resolve(dataDir);
+  const keyed = collectSubjectImageFiles(subjects)
+    .map(file => [comparisonImageKey(resolved, file), file])
+    .sort(([a], [b]) => a.localeCompare(b));
+  const entries = [];
+  for (const [key, file] of keyed) entries.push([key, await decisionImageIdentity(file)]);
+  return Object.fromEntries(entries);
+}
+
+export function assertPreparedImagesMatchManifest(manifest, images) {
+  for (const image of images) {
+    const key = comparisonImageKey(manifest.dataDir, image.file);
+    const expected = Object.hasOwn(manifest.imageIdentities, key) ? manifest.imageIdentities[key] : null;
+    insist(expected && image.identity === expected, "The labeled collection images changed. Prepare a new review instead of silently replacing examples.");
+  }
+}
+
 export async function initializeDiscoveryComparison({ dataDir, manifestPath, briefs }) {
   insist(briefs?.length > 0 && briefs.length <= 10 && briefs.every(brief => typeof brief === "string" && brief.trim() && brief.length <= 500), "Supply bounded nonempty briefs.");
   const subjects = await Promise.all(briefs.map(brief => loadDiscoverySubject(dataDir, { brief: brief.trim() })));
   insist(subjects.every(subject => subject.candidates.length > 12 && subject.candidates.length <= 100), "Comparison cases need 13..100 available saved looks.");
-  const manifest = { version: 1, dataDir: path.resolve(dataDir), protocol: structuredClone(COMPARISON_PROTOCOL),
+  const maximumProviderCalls = assertComparisonFeasible(subjects.map(subject => subject.candidates.length));
+  const imageIdentities = await freezeComparisonImages(dataDir, subjects);
+  const manifest = { version: 1, dataDir: path.resolve(dataDir), protocol: structuredClone(COMPARISON_PROTOCOL), imageIdentities,
     cases: subjects.map((subject, index) => ({ id: `case-${index + 1}`, brief: briefs[index].trim(), snapshotHash: subject.source.fingerprint,
       candidates: shuffledCandidates(subject.candidates, 93 + index).map(item => ({ id: item.id, relevance: null, preferred: false })),
       noneSuitable: false, review: { humanReviewed: false, reviewedAt: null } })) };
@@ -37,12 +95,18 @@ export async function initializeDiscoveryComparison({ dataDir, manifestPath, bri
   await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx", mode: 0o600 });
   return { manifestPath: path.resolve(manifestPath), cases: manifest.cases.length,
     judgments: manifest.cases.reduce((sum, item) => sum + item.candidates.length, 0),
-    maximumProviderCalls: subjects.reduce((sum, subject) => sum + maximumComparisonCalls(subject.candidates.length), 0), providerCalls: 0 };
+    maximumProviderCalls, providerCalls: 0 };
 }
 
 export function validateComparisonManifest(manifest, { reviewed = false } = {}) {
   insist(manifest?.version === 1 && typeof manifest.dataDir === "string" && JSON.stringify(manifest.protocol) === JSON.stringify(COMPARISON_PROTOCOL)
     && Array.isArray(manifest.cases) && manifest.cases.length > 0 && manifest.cases.length <= 10, "Invalid or altered comparison protocol.");
+  insist(manifest.imageIdentities && typeof manifest.imageIdentities === "object" && !Array.isArray(manifest.imageIdentities), "Invalid or missing frozen image identities.");
+  const imageEntries = Object.entries(manifest.imageIdentities);
+  insist(imageEntries.length > 0 && imageEntries.every(([key, identity]) =>
+    typeof key === "string" && key.length > 0 && !key.startsWith("../") && key !== ".." && !path.isAbsolute(key)
+    && typeof identity === "string" && /^(?:bytes:[a-f0-9]{64}|hosted:.+)$/.test(identity)
+  ), "Invalid or missing frozen image identities.");
   const caseIds = new Set();
   for (const item of manifest.cases) {
     insist(/^case-[0-9]+$/.test(item.id) && !caseIds.has(item.id) && typeof item.brief === "string" && item.brief.trim() && item.brief.length <= 500
@@ -63,6 +127,7 @@ export function validateComparisonManifest(manifest, { reviewed = false } = {}) 
       insist(preferred.length <= 3 && (item.noneSuitable ? preferred.length === 0 && !item.candidates.some(candidate => [2, 3].includes(candidate.relevance)) : preferred.length > 0), "Mark up to three preferred picks or explicitly indicate that none are suitable.");
     }
   }
+  assertComparisonFeasible(manifest.cases.map(item => item.candidates.length));
   return manifest;
 }
 
@@ -140,5 +205,13 @@ export async function loadReviewedComparison(manifestPath, { reviewed = true } =
       && subject.candidates.every(candidate => item.candidates.some(row => row.id === candidate.id)), "The labeled collection changed. Prepare a new review instead of silently replacing examples.");
     subjects.push(subject);
   }
+  const currentImages = await freezeComparisonImages(manifest.dataDir, subjects);
+  const frozenKeys = Object.keys(manifest.imageIdentities).sort();
+  const currentKeys = Object.keys(currentImages).sort();
+  insist(
+    frozenKeys.length === currentKeys.length
+      && frozenKeys.every((key, index) => key === currentKeys[index] && manifest.imageIdentities[key] === currentImages[key]),
+    "The labeled collection images changed. Prepare a new review instead of silently replacing examples."
+  );
   return { manifest, subjects };
 }

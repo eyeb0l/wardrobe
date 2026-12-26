@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
 import { atomicJson } from "./outfit-storage.mjs";
-import { COMPARISON_PROTOCOL, comparisonVariants, maximumComparisonCalls, initializeDiscoveryComparison, loadReviewedComparison, rankComparisonApproach, scoreHumanAgreement } from "./discovery-comparison.mjs";
+import { COMPARISON_PROTOCOL, MAX_COMPARISON_CALLS, assertPreparedImagesMatchManifest, comparisonVariants, maximumComparisonCalls, initializeDiscoveryComparison, loadReviewedComparison, rankComparisonApproach, scoreHumanAgreement } from "./discovery-comparison.mjs";
 import { hashEvidence, decisionsConfig } from "./decisions.mjs";
 import { rankWithDecisions } from "./decision-ranking.mjs";
 import { prepareDiscoveryBatch, discoverySubjectUnchanged } from "./outfit-discovery-api.mjs";
@@ -69,7 +69,7 @@ export async function runApproachComparison({ manifestPath, outDir, run = false,
     previouslyAttemptedTrials: attempted.size, remainingTrials: plannedTrials - attempted.size, previousReservedCalls: previous?.reservedCalls ?? 0,
     trialTimeoutMs, note: "A common 60-second experiment deadline permits one-item-at-a-time judging; the report separately counts trials fitting the production 12-second deadline. Provider calls retain a 12-second timeout. Continuations use a fresh ledger and skip every attempted trial, including failures; the call cap covers all runs together." };
   if (!run) return plan;
-  if (!decisionsConfig(env).ready || !Number.isSafeInteger(maxCalls) || maxCalls < maximumProviderCalls || maxCalls > 1000
+  if (!decisionsConfig(env).ready || !Number.isSafeInteger(maxCalls) || maxCalls < maximumProviderCalls || maxCalls > MAX_COMPARISON_CALLS
     || typeof outDir !== "string" || !Number.isFinite(trialTimeoutMs) || trialTimeoutMs <= 0 || trialTimeoutMs > 60_000) throw new Error("Supply configured Decisions, a fresh output directory and a call cap covering the complete plan.");
   outDir = path.resolve(outDir); await mkdir(outDir, { recursive: true, mode: 0o700 });
   const ledgerPath = path.join(outDir, "run.json"), reportPath = path.join(outDir, "report.json");
@@ -93,6 +93,7 @@ export async function runApproachComparison({ manifestPath, outDir, run = false,
         const result = await rankComparisonApproach({ candidates: pool, method: variant.method, seeds: variant.seeds, ensureActive,
           scoreBatch: async (batch, { phase, ensureActive: check }) => {
             const evidence = await prepareDiscoveryBatch(subject, batch, phase);
+            assertPreparedImagesMatchManifest(manifest, evidence.images);
             for (const image of evidence.images) {
               if (usedImages.has(image.file) && usedImages.get(image.file).identity !== image.identity) throw new Error("Evidence changed");
               usedImages.set(image.file, image);
@@ -102,7 +103,12 @@ export async function runApproachComparison({ manifestPath, outDir, run = false,
             // labels above are retained for scoring and never passed to models.
             return rankWithDecisions({ ...evidence, brief: item.brief, env, fetch: fetchImpl, cacheMode: "bypass",
               namespace: [subject.source.fingerprint, item.id, variant.method, variant.variant, repeat], timeoutMs: Math.min(12_000, Math.max(1, deadline - Date.now())),
-              beforePaidCall: async () => { check(); if (ledger.reservedCalls >= maxCalls) throw new Error("Call cap reached"); ledger.reservedCalls++; await save(); check(); },
+              beforePaidCall: async () => {
+                check();
+                if (!(await discoverySubjectUnchanged(manifest.dataDir, subject, evidence.images))) throw new Error("Labeled snapshot changed");
+                if (ledger.reservedCalls >= maxCalls) throw new Error("Call cap reached");
+                ledger.reservedCalls++; await save(); check();
+              },
               usageLog: async record => {
                 const tagged = { ...record, caseId: item.id, method: variant.method, variant: variant.variant, repeat };
                 const index = ledger.usageRecords.findIndex(row => row.id === record.id);
@@ -110,6 +116,7 @@ export async function runApproachComparison({ manifestPath, outDir, run = false,
                 await save();
               } });
           } });
+        assertPreparedImagesMatchManifest(manifest, [...usedImages.values()]);
         if (!(await discoverySubjectUnchanged(manifest.dataDir, subject, [...usedImages.values()]))) throw new Error("Labeled snapshot changed");
         Object.assign(trial, result, { status: "succeeded", agreement: scoreHumanAgreement(result.rankings, item) });
       } catch (error) { Object.assign(trial, { status: "failed", failure: error.status === 504 ? "timeout" : "trial-failed" }); }

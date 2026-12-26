@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, rm, stat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import { buildSchedule, createTransport, materializeImages, parseResponse, reservationNano, runEvaluation, usageCost } from './vision-eval-api-runner.mjs';
@@ -365,4 +366,58 @@ test('identical payloads across repeated matched blocks are counted only once pe
 test('invalid blocks-per-batch values fail before touching ledger or network', async t => {
   const options = await setup(t);
   for (const blocksPerBatch of [0, 4, 1.5, NaN]) await assert.rejects(runEvaluation({ ...options, blocksPerBatch, run: true, transport: mocks(() => assert.fail('invalid batch size')) }), /Blocks per batch must be 1..3/);
+});
+
+test('replacing a hashed input image after calibration fails screening before freezing schedule or dispatching calls', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'vision-api-image-hash-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const imageFile = path.join(dir, 'garment.png');
+  const originalBytes = Buffer.from('original-png-bytes');
+  await writeFile(imageFile, originalBytes);
+  const digest = createHash('sha256').update(originalBytes).digest('hex');
+  const manifestPath = path.join(dir, 'suite.json');
+  const imageCase = fixture({
+    id: 'img-case',
+    request: {
+      model: 'gpt-5.6-luna',
+      input: [{
+        role: 'user',
+        content: [
+          { type: 'input_text', text: 'Find garments.' },
+          { type: 'input_image', image_path: 'garment.png', mime_type: 'image/png', detail: 'high' },
+        ],
+      }],
+    },
+  });
+  await writeFile(manifestPath, JSON.stringify({
+    outputCaps: { detection: 1000 },
+    imageHashes: { 'garment.png': digest },
+    cases: [imageCase],
+  }));
+  const ledgerDir = path.join(dir, 'ledger');
+  let counts = 0, creates = 0;
+  const transport = mocks(async () => { creates++; return completed(); }, async () => { counts++; return { httpStatus: 200, body: { input_tokens: 1000 } }; });
+  const cal = await runEvaluation({ manifestPath, ledgerDir, phase: 'calibration', configNames: ['luna-medium'], caseIds: ['img-case'], repeats: 1, run: true, transport });
+  assert.equal(cal.completed, 1); assert.equal(counts, 1); assert.equal(creates, 1);
+
+  await writeFile(imageFile, Buffer.from('tampered-png-bytes'));
+  await assert.rejects(
+    runEvaluation({ manifestPath, ledgerDir, phase: 'screen', configNames: ['luna-medium'], caseIds: ['img-case'], repeats: 1, run: true, transport }),
+    /Frozen input image changed: garment\.png/
+  );
+  assert.equal(counts, 1); assert.equal(creates, 1);
+  await assert.rejects(readFile(path.join(ledgerDir, 'screen-schedule.json'), 'utf8'), { code: 'ENOENT' });
+
+  // Inline images remain supported even when imageHashes is supplied, and manifests without imageHashes remain supported.
+  const inlineCase = fixture({
+    id: 'inline-case',
+    request: {
+      model: 'gpt-5.6-luna',
+      input: [{ role: 'user', content: [{ type: 'input_image', image_url: `data:image/png;base64,${originalBytes.toString('base64')}` }] }],
+    },
+  });
+  const inlineSchedule = await buildSchedule({ manifest: { outputCaps: { detection: 1000 }, imageHashes: {}, cases: [inlineCase] }, baseDir: dir, phase: 'screen', configNames: ['luna-medium'], caseIds: ['inline-case'], repeats: 1 });
+  assert.equal(inlineSchedule.items.length, 1);
+  const unhashedSchedule = await buildSchedule({ manifest: { outputCaps: { detection: 1000 }, cases: [imageCase] }, baseDir: dir, phase: 'screen', configNames: ['luna-medium'], caseIds: ['img-case'], repeats: 1 });
+  assert.equal(unhashedSchedule.items.length, 1);
 });
