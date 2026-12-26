@@ -94,8 +94,8 @@ export async function browserPreparer({projectRoot=process.cwd(),playwrightModul
   }
 }
 
-export async function createCaptureHarness({snapshot,accessoryFiles=[]}) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(),'wardrobe-api-capture-'));
+export async function createCaptureHarness({snapshot,accessoryFiles=[],tempRoot=os.tmpdir()}) {
+  const root = await fs.mkdtemp(path.join(tempRoot,'wardrobe-api-capture-'));
   let imports, outfits, shopping;
   try {
     const data = path.join(root,'data');
