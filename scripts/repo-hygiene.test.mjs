@@ -10,7 +10,11 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 let tracked = null;
 try { tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" }).split("\0").filter(Boolean); }
-catch { /* Not a Git checkout (for example a deployment bundle): nothing to check. */ }
+catch (error) {
+  // A deployment bundle has no Git data and nothing to check. In a checkout, a
+  // failed listing must not quietly skip these rules.
+  if (existsSync(path.join(root, ".git"))) throw error;
+}
 const read = (file) => readFileSync(path.join(root, file), "utf8");
 const files = (pattern) => (tracked || []).filter((file) => pattern.test(file) && existsSync(path.join(root, file)));
 const source = files(/^(scripts|server|shared|src)\/[^/]+\.(mjs|jsx|js)$|^[^/]+\.config\.mjs$/).filter((file) => !/\.test\.mjs$/.test(file));
@@ -89,11 +93,15 @@ test("only reviewed modules write the live library.json or outfits.json", skip, 
     "scripts/prepare-vision-api-suite.mjs", // writes a private evaluation copy, not a live store
     "scripts/save-outfit-collection.mjs", // generate-outfits skill
     "scripts/skill-snapshot.mjs", // writes a task snapshot, not a live store
+    "scripts/wardrobe-library.mjs", // app library edits, under the library lock
   ];
   const writers = source.filter((file) => {
     const text = read(file);
-    return /\b(atomicJson|writeFile|rename)\(/.test(text) && /["'](library|outfits)\.json["']/.test(text);
+    const namesLiveFile = /\b(atomicJson|writeFile|rename)\(/.test(text) && /["'](library|outfits)\.json["']/.test(text);
+    // A helper can be handed the live path and never name it.
+    return namesLiveFile || /\batomicJson\(file,/.test(text);
   });
+  assert.ok(writers.includes("scripts/wardrobe-library.mjs"), "The search must find writers that take the path as an argument.");
   assert.deepEqual(writers.filter((file) => !reviewed.includes(file)), []);
 });
 
@@ -106,7 +114,7 @@ test("CI keeps the job names that branch protection requires", () => {
 
 test("test commands are documented once, in CONTRIBUTING.md", skip, () => {
   // Agents told to "document the test commands" otherwise add a new testing doc on each task.
-  const commands = /npm run test:browser|npx playwright install|npm run test\b/;
+  const commands = /\bnpm (?:run )?test\b|npx playwright install/;
   const elsewhere = markdown.filter((file) => file !== "CONTRIBUTING.md" && commands.test(read(file)));
   assert.deepEqual(elsewhere, [], "Update the commands in CONTRIBUTING.md instead of repeating them in another document.");
 });

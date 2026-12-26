@@ -130,9 +130,10 @@ After the pilot, calibrate prompts/thresholds and verify them on new held-back f
 
 ```sh
 node --test scripts/decision-evaluation.test.mjs scripts/decision-usage.test.mjs scripts/decisions.test.mjs scripts/decision-review.test.mjs
-npm test
 npm run build:vercel
 git diff --check
 ```
+
+Then run the full Node suite listed in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 Tests use synthetic image bytes and mocked responses to verify request parity, label isolation, report arithmetic, uncertainty, refusals, pricing, call caps, cache bypass, interruption/resume, source drift, path containment, storage outages and privacy. They make no live API requests and establish no visual-quality result.
