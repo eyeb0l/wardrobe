@@ -254,7 +254,7 @@ body.import-open { overflow: hidden; }
 .import-card__detail--status[data-tone="complete"] { color: var(--good); }
 .import-card__actions { display: flex; flex-wrap: wrap; gap: 4px; max-width: 300px; }
 .import-card__delete { color: var(--accent); }
-.import-card__delete:hover,
+.import-popover .import-icon-button.import-card__delete:hover,
 .import-card__delete:focus-visible { background: var(--accent-soft); }
 .import-card__retry { min-height: 36px; padding: 6px 14px; font-size: 13px; }
 .import-card.is-approved { border-color: rgba(63, 90, 58, 0.4); background: var(--good-soft); }
@@ -307,7 +307,7 @@ body.import-open { overflow: hidden; }
   .import-card-list + .import-actions { margin-top: 22px; }
   .import-editor { grid-template-columns: 1fr; }
   .import-editor__preview { position: static; max-height: 280px; }
-  .import-field :is(input:not([type="color"]), select, textarea) { font-size: 16px; }
+  .import-field :is(input:not([type="color"]):not([type="range"]), select, textarea) { font-size: 16px; }
   .import-popover .import-actions { justify-content: flex-start; }
   .import-card__actions { gap: 8px; }
 }
@@ -323,6 +323,7 @@ body.import-open { overflow: hidden; }
   .import-icon-button { transition-duration: 0.01ms !important; }
   .import-progress.is-indeterminate .import-progress__bar,
   .import-status.is-processing::before,
+  .import-card__detail--status[data-tone="processing"]::before,
   .import-spinner { animation: none !important; }
 }
 

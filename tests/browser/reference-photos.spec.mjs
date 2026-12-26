@@ -76,15 +76,34 @@ test('reference photos can be added, compared, replaced and extended from Setup 
   await writeFile(join(data, 'model-reference.png'), await sharp({ create: { width: 900, height: 900, channels: 3, background: '#996633' } }).png().toBuffer());
   await choose(references.getByRole('button', { name: 'Replace Default reference' }), await file('again.jpg', 1000, 1000, '#222222'));
   await references.getByRole('button', { name: 'Replace photo' }).click();
-  await expect(references.getByRole('alert')).toHaveText(/changed since you opened it/);
+  const conflictAlert = references.getByRole('alert');
+  await expect(conflictAlert).toHaveText(/changed since you opened it/);
+  // 04-02: feedback messages keep their error/success colours and 14px size inside .reference-photos.
+  expect(await conflictAlert.evaluate((el) => ({ color: getComputedStyle(el).color, fontSize: getComputedStyle(el).fontSize }))).toEqual({
+    color: 'rgb(110, 48, 46)',
+    fontSize: '14px',
+  });
   await expect.poll(async () => close(await thumbnail.evaluate(image => {
     const canvas = Object.assign(document.createElement('canvas'), { width: 1, height: 1 });
     canvas.getContext('2d').drawImage(image, 0, 0, 1, 1);
     return [...canvas.getContext('2d').getImageData(0, 0, 1, 1).data.slice(0, 3)];
   }), [0x99, 0x66, 0x33]), { message: 'the conflict shows the photo saved elsewhere' }).toBe(true);
   await choose(references.getByRole('button', { name: 'Replace Default reference' }), await file('again.jpg', 1000, 1000, '#222222'));
+  expect(await references.locator('.reference-photos__confirm > p').evaluate((el) => ({ color: getComputedStyle(el).color, fontSize: getComputedStyle(el).fontSize }))).toEqual({
+    color: 'rgb(31, 28, 24)',
+    fontSize: '13px',
+  });
   await references.getByRole('button', { name: 'Replace photo' }).click();
-  await expect(references.getByRole('status')).toHaveText(/Default reference replaced/);
+  const replacedStatus = references.getByRole('status');
+  await expect(replacedStatus).toHaveText(/Default reference replaced/);
+  expect(await replacedStatus.evaluate((el) => ({ color: getComputedStyle(el).color, fontSize: getComputedStyle(el).fontSize }))).toEqual({
+    color: 'rgb(63, 90, 58)',
+    fontSize: '14px',
+  });
+  expect(await references.locator('.reference-photos__heading p').evaluate((el) => ({ color: getComputedStyle(el).color, fontSize: getComputedStyle(el).fontSize }))).toEqual({
+    color: 'rgb(107, 101, 92)',
+    fontSize: '13px',
+  });
   expect(close(await pixel(join(data, 'model-reference.png')), [0x22, 0x22, 0x22])).toBe(true);
 
   await choose(references.getByRole('button', { name: 'Add another photo' }), await file('second.jpg', 768, 1024, '#447744'));

@@ -12,7 +12,7 @@ export function CopyPrompt({ prompt, className, disabled }) {
   return <>
     <button type="button" className={className} disabled={disabled} onClick={async () => {
       try { await navigator.clipboard.writeText(prompt); setCopiedPrompt(prompt); setManualCopy(false); }
-      catch { setManualCopy(true); }
+      catch { setCopiedPrompt(null); setManualCopy(true); }
     }}><Copy size={14} aria-hidden="true" />{copiedPrompt === prompt ? "Copied" : "Copy prompt"}</button>
     {manualCopy && <label className="manual-photo-copy">Select and copy the prompt below:<textarea readOnly rows={6} value={prompt} onFocus={(event) => event.target.select()} /></label>}
   </>;

@@ -107,15 +107,22 @@ export function WeatherLocationForm({ weather, onDone }) {
 }
 
 // In a narrow card a temperature range never breaks across lines; the words around it still wrap.
-const RANGE = /((?:feels(?:-like)? )?\d+°?–\d+°)/;
+const RANGE = /((?:feels(?:-like)? )?[-−]?\d+°?–[-−]?\d+°)/;
 export function keepRanges(text) {
   return text.split(RANGE).map((part, index) => RANGE.test(part) ? <span key={index} className="outfit-nowrap">{part}</span> : part);
+}
+
+export function compactWeatherReason(fit) {
+  if (!fit?.reasons?.length) return '';
+  if (fit.level !== 'good' && fit.reasons.length > 1 && fit.reasons[0].startsWith('Suits ')) return fit.reasons[1];
+  return fit.reasons[0];
 }
 
 export function WeatherFitLine({ fit, label, compact = false }) {
   if (!fit) return null;
   if (fit.level === 'unknown') return <p className="outfit-weather-fit unknown">{label ? `${label}: ` : ''}No weather details for this look yet.</p>;
-  return <p className={`outfit-weather-fit ${fit.level}`}><strong>{label ? `${label}: ` : ''}{fit.summary}.</strong>{compact ? keepRanges(` ${fit.reasons[0]}`) : ` ${fit.reasons.join(' ')}`}</p>;
+  const compactReason = compact ? compactWeatherReason(fit) : '';
+  return <p className={`outfit-weather-fit ${fit.level}`}><strong>{label ? `${label}: ` : ''}{fit.summary}.</strong>{compact ? (compactReason ? keepRanges(` ${compactReason}`) : '') : (fit.reasons.length ? ` ${fit.reasons.join(' ')}` : '')}</p>;
 }
 
 function WeatherForm({ outfit, busy, onSave, onCancel }) {

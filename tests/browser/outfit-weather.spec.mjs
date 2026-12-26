@@ -414,3 +414,96 @@ test('03-03 / 23-15: unreadable or incomplete 200 on weather save keeps editor o
     await expect(section.getByRole('button', { name: 'Save weather details', exact: true })).toBeVisible();
   }
 });
+
+test('03-06: malformed cached forecast days are discarded without blocking Outfits rendering', async ({ page, wardrobe }) => {
+  for (const badDays of [
+    [null],
+    [{ date: '2026-10-22', code: 3 }],
+  ]) {
+    const beforeRequests = wardrobe.forecastRequests.length;
+    await page.evaluate(({ location, days }) => {
+      localStorage.setItem('wardrobe:weather:v1', JSON.stringify({
+        location,
+        forecast: { latitude: location.latitude, longitude: location.longitude, fetchedAt: Date.now(), days },
+      }));
+    }, { location: london, days: badDays });
+    await page.reload();
+    await expect(page.getByRole('region', { name: 'Your plans' })).toBeVisible();
+    await expect(panel(page).getByText('London', { exact: true })).toBeVisible();
+    await expect(panel(page).getByRole('group', { name: /^Today: Rain, high 13°/ })).toBeVisible();
+    expect(wardrobe.forecastRequests.length).toBeGreaterThan(beforeRequests);
+  }
+});
+
+test('03-07: compact shortlist shows the rain caution when rain alone downgrades a comfortable look', async ({ page, wardrobe }) => {
+  wardrobe.outfits = [
+    { ...saved[0], id: 'dry-rainy', name: 'Suede jacket walk', weather: weather(10, 18, 'avoid', 'Suede for dry mild days.'), wearHistory: wear('2026-01-10', ['linen-top', 'linen-bottom']) },
+    { ...saved[2], id: 'chilly-only', name: 'Warm knit stroll', weather: weather(15, 24, 'suited', 'Better warmer, fine in rain.'), wearHistory: wear('2026-02-10', ['knit-top', 'knit-bottom']) },
+    { ...saved[3], id: 'rain-ready', name: 'Trench coat walk', weather: weather(10, 18, 'suited', 'Waterproof trench.'), wearHistory: wear('2026-03-10', ['coat-top', 'coat-bottom']) },
+  ];
+  await page.route('https://api.open-meteo.com/**', route => route.fulfill({
+    headers: cors,
+    json: {
+      daily: {
+        time: ['2026-10-21', '2026-10-22', '2026-10-23', '2026-10-24'],
+        weather_code: [3, 61, 1, 2],
+        temperature_2m_max: [15, 16, 16, 16],
+        temperature_2m_min: [10, 11, 11, 11],
+        apparent_temperature_max: [15, 15, 15, 15],
+        apparent_temperature_min: [10, 10, 10, 10],
+        precipitation_probability_max: [10, 90, 0, 10],
+        precipitation_sum: [0, 3, 0, 0],
+      },
+    },
+  }));
+  await page.evaluate(storedLocation, london);
+  await page.reload();
+
+  // Today: comfortable 10°–15° and rainy (90%, 3 mm).
+  await expect(choices(page).filter({ hasText: 'Trench coat walk' })).toContainText('Good for the weather. Suits feels-like 10°–15°.');
+  await expect(choices(page).filter({ hasText: 'Suede jacket walk' })).toContainText('Workable with care. Rain likely (90%); best kept for a dry day.');
+  await expect(choices(page).filter({ hasText: 'Suede jacket walk' })).not.toContainText('Suits feels-like');
+  await expect(choices(page).filter({ hasText: 'Warm knit stroll' })).toContainText('Workable with care. Chilly at times: down to 10°. Bring a layer.');
+
+  // Tomorrow: comfortable 10°–15° and dry (0%).
+  await shortlist(page).getByRole('radio', { name: 'Tomorrow', exact: true }).check();
+  await expect(choices(page).filter({ hasText: 'Suede jacket walk' })).toContainText('Good for the weather. Suits feels-like 10°–15°.');
+  await expect(choices(page).filter({ hasText: 'Warm knit stroll' })).toContainText('Workable with care. Chilly at times: down to 10°. Bring a layer.');
+});
+
+test('03-08: negative and mixed temperature ranges stay complete inside .outfit-nowrap', async ({ page, wardrobe }) => {
+  wardrobe.outfits = [
+    { ...saved[3], id: 'winter-look', name: 'Down parka look', weather: weather(-8, 4, 'suited', 'Insulated winter layers.'), wearHistory: wear('2026-01-10', ['coat-top', 'coat-bottom']) },
+  ];
+  await page.route('https://api.open-meteo.com/**', route => route.fulfill({
+    headers: cors,
+    json: {
+      daily: {
+        time: ['2026-10-21', '2026-10-22', '2026-10-23', '2026-10-24'],
+        weather_code: [3, 1, 1, 1],
+        temperature_2m_max: [2, -2, 4, 15],
+        temperature_2m_min: [-4, -5, -2, 11],
+        apparent_temperature_max: [1, -3, 3, 15],
+        apparent_temperature_min: [-5, -6, -3, 11],
+        precipitation_probability_max: [0, 0, 0, 0],
+        precipitation_sum: [0, 0, 0, 0],
+      },
+    },
+  }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(storedLocation, london);
+  await page.reload();
+
+  const card = choices(page).filter({ hasText: 'Down parka look' });
+  const nowrap = card.locator('.outfit-weather-fit .outfit-nowrap');
+  await expect(nowrap).toHaveCount(1);
+  await expect(nowrap).toHaveText('feels-like -6°–-3°');
+  expect(await nowrap.evaluate(el => getComputedStyle(el).whiteSpace)).toBe('nowrap');
+  expect(await card.locator('.outfit-weather-fit').textContent()).toContain('Suits feels-like -6°–-3°.');
+
+  await shortlist(page).getByRole('radio', { name: 'Tomorrow', exact: true }).check();
+  await expect(nowrap).toHaveCount(1);
+  await expect(nowrap).toHaveText('feels-like -3°–3°');
+  expect(await nowrap.evaluate(el => getComputedStyle(el).whiteSpace)).toBe('nowrap');
+  expect(await card.locator('.outfit-weather-fit').textContent()).toContain('Suits feels-like -3°–3°.');
+});

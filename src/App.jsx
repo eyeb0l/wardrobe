@@ -259,7 +259,7 @@ function ColorControl({ label, field, value, palette, onChange, sampling, setSam
 
 const itemDraft = item => ({ name: item.name || "", part: item.part, color: item.color || null, secondaryColor: item.secondaryColor || null, tags: [...(item.tags || [])], availability: garmentAvailability(item), care: item.care || null });
 
-function ItemEditor({ draft, setDraft, palette, sampling, setSampling, sampleStatus, onCareScanningChange }) {
+function ItemEditor({ draft, setDraft, palette, sampling, setSampling, sampleFeedback, sampleStatus, onCareScanningChange }) {
   const suggestedSecondary = palette.find((color) => color.toLowerCase() !== draft.color?.toLowerCase()) || "#9a9286";
 
   return (
@@ -307,7 +307,7 @@ function ItemEditor({ draft, setDraft, palette, sampling, setSampling, sampleSta
             onAdd={() => setDraft((current) => ({ ...current, secondaryColor: suggestedSecondary }))}
           />
         </div>
-        <p className="color-help" aria-live="polite">{sampling ? `Select a point on the garment photo to pick the ${sampling} colour.` : sampleStatus || "Choose a swatch or pick a colour from the garment photo."}</p>
+        <p className="color-help" aria-live="polite">{sampling ? sampleFeedback || `Select a point on the garment photo to pick the ${sampling} colour.` : sampleStatus || "Choose a swatch or pick a colour from the garment photo."}</p>
       </fieldset>
 
       <div className="field details-field">
@@ -327,7 +327,12 @@ function ItemViewer({ item, onClose, onSave, onDelete, onRegenerate, onStyle, on
   const shakeTimerRef = useRef(null);
   const mountedRef = useRef(true);
   const [sampling, setSampling] = useState(null);
+  const [sampleFeedback, setSampleFeedback] = useState("");
   const [sampleStatus, setSampleStatus] = useState("");
+  const updateSampling = useCallback((next) => {
+    setSampling((current) => (typeof next === "function" ? next(current) : next));
+    setSampleFeedback("");
+  }, []);
   const [revision, setRevision] = useState(item.revision);
   const [saving, setSaving] = useState(false);
   const [careScanning, setCareScanning] = useState(false);
@@ -423,6 +428,7 @@ function ItemViewer({ item, onClose, onSave, onDelete, onRegenerate, onStyle, on
   const cancelEditing = () => {
     setDraft(itemDraft(item));
     setSampling(null);
+    setSampleFeedback("");
     setSampleStatus("");
     onClose();
   };
@@ -440,6 +446,7 @@ function ItemViewer({ item, onClose, onSave, onDelete, onRegenerate, onStyle, on
         return sameCare(current.care, submittedDraft.care) ? next : { ...next, care: current.care };
       });
       setSampling(null);
+      setSampleFeedback("");
       setSampleStatus("Changes saved.");
     } catch (error) { if (mountedRef.current) setSaveError(error.message); }
     finally { if (mountedRef.current) setSaving(false); }
@@ -455,24 +462,26 @@ function ItemViewer({ item, onClose, onSave, onDelete, onRegenerate, onStyle, on
 
   const handleImageLoad = (event) => {
     samplingCanvasRef.current = buildSamplingCanvas(event.currentTarget);
+    setSampleFeedback("");
     const extracted = extractPalette(event.currentTarget);
     setPalette([...new Set([...(item.palette || []), ...extracted])].slice(0, 5));
   };
 
   const handleImageClick = (event) => {
-    if (!sampling || !samplingCanvasRef.current) return;
-    if (!event.currentTarget.complete || event.currentTarget.currentSrc !== event.currentTarget.src) {
-      setSampleStatus("Loading the photo for colour picking…");
+    if (!sampling) return;
+    if (!samplingCanvasRef.current || !event.currentTarget.complete || event.currentTarget.currentSrc !== event.currentTarget.src) {
+      setSampleFeedback("Loading the photo for colour picking…");
       return;
     }
     const color = sampleImageColor(event.currentTarget, samplingCanvasRef.current, event);
     if (!color) {
-      setSampleStatus("Choose a point on the garment itself.");
+      setSampleFeedback("Choose a point on the garment itself.");
       return;
     }
     const targetField = sampling === "secondary" ? "secondaryColor" : "color";
     setDraft((current) => ({ ...current, [targetField]: color }));
     setPalette((current) => [color, ...current.filter((existing) => existing.toLowerCase() !== color.toLowerCase())].slice(0, 5));
+    setSampleFeedback("");
     setSampleStatus(`Updated the ${sampling} colour.`);
     setSampling(null);
   };
@@ -499,7 +508,7 @@ function ItemViewer({ item, onClose, onSave, onDelete, onRegenerate, onStyle, on
   return (
     <dialog ref={dialogRef} className="viewer-overlay" aria-label="Selected wardrobe item" onCancel={(event) => {
       event.preventDefault();
-      if (sampling) setSampling(null);
+      if (sampling) updateSampling(null);
       else requestClose();
     }} onMouseDown={(event) => event.target === event.currentTarget && requestClose()}>
     <div className="viewer-entry">
@@ -550,7 +559,8 @@ function ItemViewer({ item, onClose, onSave, onDelete, onRegenerate, onStyle, on
           setDraft={setDraft}
           palette={palette}
           sampling={sampling}
-          setSampling={setSampling}
+          setSampling={updateSampling}
+          sampleFeedback={sampleFeedback}
           sampleStatus={sampleStatus}
           onCareScanningChange={setCareScanning}
         />

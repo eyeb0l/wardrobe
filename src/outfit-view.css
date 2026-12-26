@@ -152,7 +152,7 @@
 .outfit-action-row > button { font-size: 14px; padding-inline: 18px; }
 .outfit-action-row > .outfit-secondary[aria-pressed="true"], .outfit-action-row > .outfit-secondary[aria-pressed="true"]:not(:disabled):hover { border-color: transparent; background: var(--accent-soft); color: var(--accent); }
 .outfit-correction { margin-top: 22px; }
-.outfit-correction > button { margin-top: 10px; }
+.outfit-correction > .outfit-action-row { margin-top: 10px; }
 .outfit-added { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--good); font-weight: 540; }
 .outfit-planning-state { min-height: 230px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; padding: 40px; }
 .outfit-planning-state p { max-width: 360px; color: var(--muted); font-size: 15px; line-height: 1.6; text-align: center; }
@@ -251,8 +251,8 @@
 @media (max-width: 1100px) { .outfit-shortlist-grid { grid-template-columns: 1fr; gap: 12px; } }
 @media (max-width: 580px) { .outfit-shortlist { margin-bottom: 40px; } .outfit-shortlist.collapsed { padding: 0 0 20px; margin-bottom: 32px; } .outfit-shortlist-heading h2, .outfit-collection-heading h2 { font-size: 30px; } .outfit-shortlist-controls > .outfit-field { flex-basis: 100%; } .outfit-shortlist-controls select, .outfit-shortlist-modes label, .outfit-filter-fields select, .outfit-filter-fields > button { min-height: 44px; } .outfit-shortlist-choice { grid-template-columns: 90px minmax(0, 1fr); } .outfit-shortlist-history summary { min-height: 44px; padding: 12px 0; } .outfit-shortlist-heading .outfit-text-button { min-height: 44px; } }
 .outfit-laundry-label { display: block; margin-top: 2px; color: var(--warn); font-weight: 540; }
-.outfit-laundry { margin-block: 16px; }
-.outfit-laundry > .outfit-secondary { margin-top: 12px; }
+.outfit-activity .outfit-laundry { margin-block: 16px; }
+.outfit-activity .outfit-laundry > .outfit-secondary { margin-top: 12px; }
 .outfit-plans { margin: 0 0 40px; }
 .outfit-plan-grid { display: flex; flex-direction: column; gap: 12px; margin-top: 18px; }
 /* Each day is one strip: label, cutouts, then the look and its actions. */

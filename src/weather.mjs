@@ -20,6 +20,14 @@ export function makeLocation({ name, detail = '', latitude, longitude }) {
 
 const sameLocation = (a, b) => Boolean(a && b && a.name === b.name && a.detail === b.detail && a.latitude === b.latitude && a.longitude === b.longitude);
 
+const validForecastDay = day => Boolean(day) && typeof day === 'object' && !Array.isArray(day)
+  && typeof day.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day.date)
+  && Number.isFinite(day.high) && Number.isFinite(day.low)
+  && Number.isFinite(day.feelsHigh) && Number.isFinite(day.feelsLow)
+  && (day.code === null || Number.isFinite(day.code))
+  && (day.rainChance === null || Number.isFinite(day.rainChance))
+  && (day.precipitation === null || Number.isFinite(day.precipitation));
+
 function readStoredState() {
   let raw;
   try { raw = localStorage.getItem(STORAGE_KEY); }
@@ -29,12 +37,13 @@ function readStoredState() {
     const value = JSON.parse(raw);
     if (!value || !validLocation(value.location)) return { available: true, value: null };
     const forecast = value.forecast && value.forecast.latitude === value.location.latitude && value.forecast.longitude === value.location.longitude
-      && Number.isFinite(value.forecast.fetchedAt) && Array.isArray(value.forecast.days) ? value.forecast : null;
+      && Number.isFinite(value.forecast.fetchedAt) && Array.isArray(value.forecast.days)
+      && value.forecast.days.length > 0 && value.forecast.days.every(validForecastDay) ? value.forecast : null;
     return { available: true, value: { location: value.location, forecast } };
   } catch { return { available: true, value: null }; }
 }
 
-function readStored() {
+export function readStored() {
   return readStoredState().value;
 }
 
