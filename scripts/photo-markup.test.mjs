@@ -11,11 +11,14 @@ const circle = '<circle cx="50%" cy="50%" r="20%" fill="none" stroke="#ff0000" s
 const settings = values => (name, fallback = "") => values[name] || fallback;
 
 test("marks are scaled to the exact photo and stay transparent", async () => {
-  const output = await prepareMarkup(await layer(circle, { width: 100, height: 50 }), await photo());
+  const block = '<rect x="30" y="15" width="20" height="10" fill="#ff0000"/>';
+  const output = await prepareMarkup(await layer(block, { width: 100, height: 50 }), await photo());
   const metadata = await sharp(output).metadata();
   assert.deepEqual([metadata.format, metadata.width, metadata.height, metadata.hasAlpha], ["png", 200, 100, true]);
-  const { data } = await sharp(output).raw().toBuffer({ resolveWithObject: true });
+  const data = await sharp(output).raw().toBuffer();
   assert.equal(data[3], 0, "unmarked pixels remain transparent");
+  const marked = (40 * 200 + 80) * 4;
+  assert.deepEqual([...data.subarray(marked, marked + 4)], [255, 0, 0, 255], "marks keep their place on the larger photo");
 });
 
 test("marks use the photo's displayed dimensions after orientation", async () => {
@@ -88,9 +91,10 @@ test("complexity is sent only to 2.6 models and marked edits default to low", ()
 });
 
 test("moderation details are bounded and read from either documented location", () => {
-  const details = { moderation_stage: "output", categories: ["sexual", "sexual", "self-harm", "https://user:secret@x.invalid", 3] };
+  const more = Array.from({ length: 9 }, (_, index) => `category-${index + 1}`);
+  const details = { moderation_stage: "output", categories: ["sexual", "sexual", "self-harm", "https://user:secret@x.invalid", 3, "a".repeat(101), ...more] };
   for (const result of [{ error: { moderation_details: details } }, { moderation_details: details }]) {
-    assert.deepEqual(moderationDetails(result), { stage: "output", categories: ["sexual", "self-harm"] });
+    assert.deepEqual(moderationDetails(result), { stage: "output", categories: ["sexual", "self-harm", ...more.slice(0, 6)] });
   }
   assert.deepEqual(moderationDetails({ error: { moderation_details: { moderation_stage: "private prompt" } } }), { stage: null, categories: [] });
   assert.deepEqual(moderationDetails(null), { stage: null, categories: [] });

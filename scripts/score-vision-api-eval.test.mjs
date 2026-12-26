@@ -53,14 +53,14 @@ test('failed costs stay in acceptable-answer numerator and pending results preve
  rows[1].accepted=null;rows[1].quality=null;assert.equal(summary(rows).x.weightedAcceptance,null);
 });
 
-test('valid threshold matches outweigh several tiny required overlaps',()=>{
+test('a valid threshold match outweighs several larger subthreshold overlaps',()=>{
  const rect=(x,width)=>({x,y:0,width,height:100});
- const g={clean:false,items:[{part:'accessories_up',box:rect(690,238)},{part:'accessories_up',box:rect(439,179)}]};
- const value={isCleanProductShot:false,items:[{part:'accessories_up',boundingBox:rect(404,296)},{part:'accessories_up',boundingBox:rect(335,145)}]};
+ const g={clean:false,items:[{part:'accessories_up',box:rect(100,100)},{part:'accessories_up',box:rect(0,100)}]};
+ const value={isCleanProductShot:false,items:[{part:'accessories_up',boundingBox:rect(0,180)},{part:'accessories_up',boundingBox:rect(0,25)}]};
  const result=detectionMetrics(value,g);
  assert.equal(result.precision,.5);assert.equal(result.recall,.5);
  assert.deepEqual(result.pairs.map(p=>p.slice(0,2)),[[0,1]]);
- assert.equal(result.meanIoU,(179/296)/2,'missing reference object contributes zero to mean IoU');
+ assert.equal(result.meanIoU,(100/180)/2,'missing reference object contributes zero to mean IoU');
 });
 
 test('required threshold matches take priority over optional threshold matches',()=>{
@@ -120,7 +120,7 @@ test('predeclared full detection alternatives resolve genuinely ambiguous constr
 });
 
 test('a fully usable frozen alternative wins before continuous objective score',()=>{
- const g={variants:[{clean:false,items:[{part:'upperbody',box:{...box,width:250}}]},{clean:false,items:[{part:'upperbody',box}]}]};
+ const g={variants:[{clean:false,items:[{part:'upperbody',box:{...box,width:250}}]},{clean:false,items:[{part:'upperbody',box:{...box,width:150}}]}]};
  const result=detectionMetrics({isCleanProductShot:false,items:[item]},g);
  assert.equal(result.objectiveAccepted,true);assert.equal(result.chosenVariant,1);
 });

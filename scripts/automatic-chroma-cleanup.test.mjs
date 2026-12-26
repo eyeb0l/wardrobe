@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
 import { automaticChromaCleanup, inspectFinishedCutout, inspectPreservation } from './automatic-chroma-cleanup.mjs';
-import { processChromaBackground } from './chroma-processing.mjs';
+import { frameTransparentGarment, processChromaBackground } from './chroma-processing.mjs';
+// Compare with equals: a deepEqual diff of two full images never finishes printing.
+const samePixels = async (a, b) => (await sharp(a).ensureAlpha().raw().toBuffer()).equals(await sharp(b).ensureAlpha().raw().toBuffer());
 const raster = async (fn, size = 96) => {
   const bytes = Buffer.alloc(size * size * 4);
   for (let y=0;y<size;y++) for(let x=0;x<size;x++) bytes.set(fn(x,y),4*(y*size+x));
@@ -30,11 +32,13 @@ test('automatic search reaches 110 to remove near-key clusters without eroding t
 });
 
 test('clean cutouts stop at the gentlest setting and keep contrasting detached details', async () => {
-  const source = await raster((x,y) => x>20&&x<75&&y>20&&y<75 ? [230,230,230,255] : x>=8&&x<12&&y>=8&&y<12 ? [220,20,80,255] : [0,255,0,255]);
+  const garment = background => raster((x,y) => x>20&&x<75&&y>20&&y<75 ? [230,230,230,255] : x>=8&&x<12&&y>=8&&y<12 ? [220,20,80,255] : background);
+  const source = await garment([0,255,0,255]);
   const result = await automaticChromaCleanup(source,'#00ff00');
   assert.equal(result.tolerance,46);
   assert.equal(result.attempts.length,1);
   assert.equal(result.diagnostics.clean,true);
+  assert.ok(await samePixels(result.bytes,await frameTransparentGarment(await garment([0,0,0,0]))),'the garment and its detached detail are kept');
 });
 
 test('existing alpha, lace openings, thin straps and coloured trim are not repaired', async () => {
@@ -43,9 +47,8 @@ test('existing alpha, lace openings, thin straps and coloured trim are not repai
     if(x>20&&x<75&&y>25&&y<75) return (x+y)%7===0 ? [0,0,0,0] : x<24 ? [0,255,0,255] : [210,70,30,128];
     return [0,0,0,0];
   });
-  const reference = await processChromaBackground(source,'#00ff00');
   const result = await automaticChromaCleanup(source,'#00ff00');
-  assert.deepEqual(result.bytes,reference.bytes);
+  assert.ok(await samePixels(result.bytes,await frameTransparentGarment(source)),'nothing in the cutout changes');
   assert.equal(result.diagnostics.repairedPixels,0);
 });
 

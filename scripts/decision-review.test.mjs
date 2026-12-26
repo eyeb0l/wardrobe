@@ -6,6 +6,15 @@ import { harness, API } from "./test-helpers/outfit-harness.mjs";
 import { decisionsResponse } from "./test-helpers/decisions-response.mjs";
 import { readDecisionUsage, summarizeDecisionUsage } from "./decision-usage.mjs";
 import { imageCheckConfig, imageCheckRubric } from "./decision-checks.mjs";
+import { prepareDecisionBytes } from "./decision-images.mjs";
+
+// Requests carry pixels, not filenames, so compare the pixels themselves.
+async function assertResultAndCutoutsSent(h, outfit) {
+  const { request } = h.requests.find(item => item.kind === "decision");
+  const sent = request.input[0].content.filter(part => part.type === "input_image").map(part => part.image_url);
+  const expected = await Promise.all([h.output, ...outfit.garmentIds.map(id => h.bytesById.get(id))].map(prepareDecisionBytes));
+  assert.deepEqual(sent, expected.map(image => image.image_url));
+}
 
 test("outfit image checks compare actual selected cutouts and keep acceptance under human control", async t => {
   const charges = [];
@@ -15,7 +24,7 @@ test("outfit image checks compare actual selected cutouts and keep acceptance un
   const result = await h.action(job, outfit, "check", {});
   assert.equal(result.status, "no-obvious-issues"); assert.equal(result.checks.length, 5);
   const request = h.requests.find(item => item.kind === "decision").request;
-  assert.equal(request.input[0].content.filter(part => part.type === "input_image").length, 3);
+  await assertResultAndCutoutsSent(h, outfit);
   assert.doesNotMatch(JSON.stringify(request), /outfit-test-key|identity\.png|model-reference|candidateFile|history/);
   assert.match(request.questions.find(item => item.name === "extras").instructions, /tights/);
   assert.equal(await readFile(path.join(h.dataDir, "outfit-jobs", job.id, "job.json"), "utf8"), before);
@@ -70,7 +79,6 @@ test("Preview candidate uses five evaluated questions and full evidence without 
   const before = await readFile(path.join(h.dataDir, "outfit-jobs", job.id, "job.json"), "utf8");
   h.setDecisions(async body => {
     assert.deepEqual(body.questions, imageCheckRubric("outfit-review", 2).map(c => c.question));
-    assert.equal(body.input[0].content.filter(c => c.type === "input_image").length, 3);
     assert.doesNotMatch(JSON.stringify(body), /neckline_region|identity\.png|model-reference/);
     const result = decisionsResponse(body);
     result.answers[0].confidence = .74;
@@ -78,6 +86,7 @@ test("Preview candidate uses five evaluated questions and full evidence without 
     return Response.json(result);
   });
   const result = await h.action(job, outfit, "check", {});
+  await assertResultAndCutoutsSent(h, outfit);
   assert.equal(result.rubricVersion, 2);
   assert.equal(result.status, "uncertain");
   assert.deepEqual(result.checks.filter(c => c.state === "unknown").map(c => c.id), ["fidelity", "anatomy"]);

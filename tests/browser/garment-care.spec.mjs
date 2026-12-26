@@ -1,6 +1,6 @@
 import { test as base, expect } from '@playwright/test';
-import { writeFile } from 'node:fs/promises';
 import sharp from 'sharp';
+import { healthOf, writeHealth } from './browser-health.mjs';
 
 const artwork = async color => `data:image/png;base64,${(await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><rect width="400" height="400" fill="#eee8de"/><path d="M135 70 L175 55 Q200 82 225 55 L265 70 L320 150 L280 180 L255 150 L260 330 H140 L145 150 L120 180 L80 150Z" fill="${color}"/></svg>`)).png().toBuffer()).toString('base64')}`;
 const label = await sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="300"><rect width="600" height="300" fill="#f7f4ee"/><text x="40" y="160" font-size="48" font-family="sans-serif">30 · no bleach</text></svg>')).jpeg().toBuffer();
@@ -12,12 +12,10 @@ const initial = [
 const test = base.extend({
   wardrobe: async ({ page, context }, use, info) => {
     const state = { items: structuredClone(initial), patches: [], scans: [], scanReply: null, scanGate: null, patchGate: null };
-    const health = { errors: [], failedRequests: [], httpErrors: [] };
-    const expected = (status, url) => status === 422 && new URL(url).pathname === '/api/import/care-label/scan';
-    page.on('pageerror', e => health.errors.push(e.message));
-    page.on('console', m => { if (m.type() === 'error' && !/422 \(Unprocessable/.test(m.text())) health.errors.push(m.text()); });
-    page.on('requestfailed', r => { if (!r.failure()?.errorText.includes('ERR_ABORTED')) health.failedRequests.push(r.url()); });
-    page.on('response', r => { if (r.status() >= 400 && !expected(r.status(), r.url())) health.httpErrors.push(r.url()); });
+    const health = healthOf(page, {
+      allowConsole: m => /422 \(Unprocessable/.test(m.text()),
+      allowHttp: r => r.status() === 422 && new URL(r.url()).pathname === '/api/import/care-label/scan',
+    });
     await context.addInitScript(() => localStorage.setItem('wardrobe:welcome:v1', 'complete'));
     await context.route('**/api/**', async route => {
       const p = new URL(route.request().url()).pathname, method = route.request().method();
@@ -47,8 +45,7 @@ const test = base.extend({
     await use(state);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    await writeFile(info.outputPath('browser-health.json'), JSON.stringify(health, null, 2));
-    expect(health).toEqual({ errors: [], failedRequests: [], httpErrors: [] });
+    await writeHealth(info, health);
   },
 });
 

@@ -52,10 +52,12 @@ test('omitting the required piece fails before image generation; retry retains t
   const failed = await h.settled(created.id);
   assert.equal(failed.status, 'failed');
   assert.match(failed.error, /omitted your required piece/);
-  assert.equal(h.requests.filter(r => r.kind === 'edit').length, 0);
   await h.restart();
+  assert.deepEqual(h.requests.map(r => r.kind), ['analysis']);
   await h.request('POST', `${API}/jobs/${created.id}/retry`, {}, 202);
-  assert.match((await h.settled(created.id)).error, /omitted your required piece/);
+  const retried = await h.settled(created.id);
+  assert.match(retried.error, /omitted your required piece/);
+  assert.deepEqual(h.requests.map(r => r.kind), ['analysis', 'analysis'], 'the retry plans again and still sends no image request');
 });
 
 for (const unavailable of ['hidden', 'deleted', 'broken-image']) test(`rejects ${unavailable} required pieces before paid planning`, async t => {

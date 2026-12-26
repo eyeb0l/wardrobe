@@ -3,9 +3,8 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as localFs from "node:fs/promises";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
-import { API, accessoryIdeas, harness } from "./test-helpers/outfit-harness.mjs";
+import { API, accessoryIdeas, harness, untilDispatched } from "./test-helpers/outfit-harness.mjs";
 import { withStorage } from "./storage-fs.mjs";
 
 const endpoint = `${API}/original-1/accessories`;
@@ -27,7 +26,9 @@ test("invalid cached accessory lists are misses and explicit requests repair onl
     assert.equal(h.requests.length, expectedCalls, "reading an invalid entry must not pay for regeneration");
     assert.deepEqual((await h.request("POST", endpoint, {})).suggestions, accessoryIdeas);
     assert.equal(h.requests.length, ++expectedCalls);
-    assert.deepEqual((await readCache(h)).outfits["original-2"], original.outfits["original-2"]);
+    const repaired = (await readCache(h)).outfits;
+    assert.deepEqual(repaired["original-1"].suggestions, accessoryIdeas);
+    assert.deepEqual(repaired["original-2"], original.outfits["original-2"]);
   }
 });
 
@@ -107,7 +108,7 @@ test("in-flight accessory responses cannot commit after their context or model c
   for (const changed of ["context", "model"]) {
     release = null;
     const pending = h.request("POST", endpoint, {}, 409);
-    while (!release) await delay(2);
+    await untilDispatched(pending, () => release);
     if (changed === "context") {
       manifest.outfits[0].reason = "Updated styling context";
       await writeFile(manifestFile, JSON.stringify(manifest));
@@ -122,7 +123,7 @@ test("a cache schema change during generation cannot be overwritten by the late 
   let release;
   const h = await harness(t, { analysis: () => new Promise((resolve) => { release = () => resolve(response()); }) });
   const pending = h.request("POST", endpoint, {}, 503);
-  while (!release) await delay(2);
+  await untilDispatched(pending, () => release);
   const future = '{"version":2,"outfits":{"future":{"kept":true}}}';
   await writeFile(cacheFile(h), future);
   release();
@@ -218,7 +219,7 @@ test("an immutable photo replacement during accessory analysis rejects the late 
   const h = await harness(t, { analysis: () => new Promise((resolve) => { release = () => resolve(response()); }) });
   const storage = immutableStorage();
   const pending = storage.run(() => h.request("POST", endpoint, {}, 409));
-  while (!release) await delay(2);
+  await untilDispatched(pending, () => release);
   const file = path.join(h.dataDir, "outfit-images", "original-1.png");
   await writeFile(file, await h.image("#654321"));
   storage.replace(file);

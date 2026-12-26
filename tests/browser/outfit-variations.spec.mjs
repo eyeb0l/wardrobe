@@ -6,6 +6,8 @@ const image = async (shape, color) => `data:image/png;base64,${(await sharp(Buff
 const shirt = 'M140 65 L170 55 Q200 85 230 55 L260 65 L315 170 L265 195 L247 145 L252 335 Q200 350 148 335 L153 145 L135 195 L85 170Z';
 const pants = 'M140 65 H260 L285 345 H220 L200 165 L180 345 H115Z';
 const navy = await image(shirt, '#354556'), knit = await image(shirt, '#c4b59b'), trouser = await image(pants, '#b8ab90');
+const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const photo = await image(pants, '#354556');
 const collage = `data:image/png;base64,${(await sharp({create:{width:800,height:800,channels:4,background:'#f4f0e8'}}).composite(await Promise.all([knit,trouser].map(async (url,index) => ({input:await sharp(Buffer.from(url.split(',')[1],'base64')).resize(400,600,{fit:'contain',background:'#f4f0e8'}).toBuffer(),left:index*400,top:100})))).png().toBuffer()).toString('base64')}`;
 const items = [
   { id:'blouse', name:'Navy blouse', part:'upperbody', color:'#354556',image:navy,tags:[] },
@@ -40,18 +42,19 @@ const test = base.extend({
         if(!state.outfits.some(o=>o.id===saved.id))state.outfits.push(saved);
         return route.fulfill({json:saved});
       }
-      if(p.endsWith('/photo')&&post){
+      if(p.endsWith('/photo')&&post&&UUID.test(body.requestId)){
         const target=state.outfits.find(o=>p===`/api/outfits/${o.id}/photo`);
         const stamp=new Date().toISOString();
-        const job={id:body.requestId,targetOutfitId:target.id,count:1,direction:body.direction,status:'review',createdAt:stamp,updatedAt:stamp,outfits:[{...target,id:`photo-${body.requestId}`,imageKind:'modelled',image:collage,status:'review'}]};
+        const job={id:body.requestId,targetOutfitId:target.id,count:1,direction:body.direction,status:'review',createdAt:stamp,updatedAt:stamp,outfits:[{...target,id:`photo-${body.requestId}`,imageKind:'modelled',image:photo,status:'review'}]};
         state.jobs.push(job);return route.fulfill({status:202,json:job});
       }
       const action=p.match(/^\/api\/outfits\/jobs\/([^/]+)\/outfits\/([^/]+)\/(approve|reject|retry)$/);
       if(action&&post){
-        const job=state.jobs.find(j=>j.id===action[1]),outfit=job.outfits[0];
+        const job=state.jobs.find(j=>j.id===action[1]),outfit=job?.outfits.find(o=>o.id===action[2]);
+        if(!outfit)return route.fulfill({status:404,json:{error:'This outfit is no longer available.'}});
         outfit.status=action[3]==='approve'?'accepted':action[3]==='reject'?'rejected':'review';
         job.status=outfit.status==='review'?'review':'complete';job.updatedAt=new Date(Date.now()+100).toISOString();
-        if(action[3]==='approve')Object.assign(state.outfits.find(o=>o.id===job.targetOutfitId),{imageKind:'modelled',image:collage});
+        if(action[3]==='approve')Object.assign(state.outfits.find(o=>o.id===job.targetOutfitId),{imageKind:'modelled',image:outfit.image});
         return route.fulfill({status:action[3]==='retry'?202:200,json:job});
       }
       health.errors.push(`Unexpected API ${p}`);return route.fulfill({status:500,json:{}});
@@ -98,7 +101,7 @@ test('replace, preview, save and reload a separate look without AI; photo remain
   await expect(page.getByRole('dialog',{name:'An oatmeal evening',exact:true})).toBeVisible();
   await expect(page.getByText('Cutout preview',{exact:true})).toBeVisible();
   expect(wardrobe.posts).toHaveLength(1);
-  expect(wardrobe.outfits[0]).toEqual(original);
+  expect(wardrobe.posts[0]).toMatchObject({path:'/api/outfits/dinner/variations',body:{replacedGarmentId:'blouse',replacementGarmentId:'knit',expectedGarmentIds:original.garmentIds,expectedImage:original.image}});
   await page.getByRole('dialog').evaluate(n=>n.scrollTop=0);
   await page.screenshot({path:info.outputPath('variation-saved.png'),fullPage:false});
   await page.getByRole('button',{name:'Create modelled photo',exact:true}).click();
@@ -131,7 +134,9 @@ test('optional photo works with no unused combinations and requires review befor
   expect(wardrobe.outfits[1].imageKind).toBe('modelled');
   await page.reload();
   await page.getByRole('button',{name:'View An oatmeal evening',exact:true}).click();
-  await expect(page.getByText('Cutout preview',{exact:true})).toHaveCount(0);
+  const dialog=page.getByRole('dialog',{name:'An oatmeal evening',exact:true});
+  await expect(dialog.getByRole('img',{name:'An oatmeal evening, modelled head to toe',exact:true})).toHaveAttribute('src',photo);
+  await expect(dialog.getByText('Cutout preview',{exact:true})).toHaveCount(0);
 });
 
 test('cancel leaves the collection untouched and a failed save retains the preview and request identity',async({page,wardrobe})=>{
@@ -148,6 +153,7 @@ test('cancel leaves the collection untouched and a failed save retains the previ
   expect(wardrobe.outfits).toHaveLength(1);
   await page.getByRole('button',{name:'Save variation',exact:true}).click();
   await expect(page.getByRole('dialog',{name:'Dinner by the river · variation',exact:true})).toBeVisible();
-  expect(wardrobe.posts[0].body.requestId).toBe(wardrobe.posts[1].body.requestId);
+  expect(wardrobe.posts[0].body.requestId).toMatch(UUID);
+  expect(wardrobe.posts[1].body).toEqual(wardrobe.posts[0].body);
   expect(wardrobe.outfits).toHaveLength(2);
 });

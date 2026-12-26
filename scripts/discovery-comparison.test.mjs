@@ -5,7 +5,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import sharp from "sharp";
 import { harness } from "./test-helpers/outfit-harness.mjs";
 import { decisionsResponse, decisionMetadata } from "./test-helpers/decisions-response.mjs";
-import { COMPARISON_PROTOCOL, MAX_COMPARISON_CALLS, initializeDiscoveryComparison, validateComparisonManifest, rankComparisonApproach, scoreHumanAgreement, maximumComparisonCalls } from "./discovery-comparison.mjs";
+import { COMPARISON_PROTOCOL, MAX_COMPARISON_CALLS, initializeDiscoveryComparison, validateComparisonManifest, rankComparisonApproach, scoreHumanAgreement } from "./discovery-comparison.mjs";
 import { runApproachComparison, summarizeComparison, parseComparisonArgs } from "./discovery-comparison-runner.mjs";
 import { createComparisonReview } from "./discovery-comparison-review.mjs";
 
@@ -49,14 +49,18 @@ test("absolute judging sees one candidate, current flow uses shared finalists, c
     assert.ok(result.rankings.length > 0);
     if (method === "absolute") { assert.equal(calls.length, 24); assert.ok(calls.every(call => call.size === 1 && call.phase === "absolute")); }
     else { assert.equal(calls.at(-1).phase, "final"); assert.ok(calls.at(-1).size <= 12); }
-    if (method === "shuffled-consensus") { assert.equal(calls.length, 7); assert.ok(result.consensusSupport.every(item => item.votes <= 3)); }
+    if (method === "shuffled-consensus") {
+      assert.equal(calls.length, 7); assert.ok(result.consensusSupport.every(item => item.votes <= 3));
+      // Every score ties at .9, so item-0 leads all three of its cohorts by ID: rank support 3, where raw scores would add up to 2.7.
+      assert.deepEqual(result.consensusSupport.find(item => item.id === "item-0"), { id: "item-0", votes: 3, rankSupport: 3 });
+    }
   }
 });
 
 test("unreviewed labels or changed protocol block paid work; planning remains offline", async t => {
   const h = await setup(t); let calls = 0;
   const plan = await runApproachComparison({ manifestPath: h.manifestPath });
-  assert.equal(plan.maximumProviderCalls, maximumComparisonCalls(24)); assert.equal(plan.reviewedCases, 0);
+  assert.equal(plan.maximumProviderCalls, 94); assert.equal(plan.reviewedCases, 0);
   assert.equal(plan.providerCalls, 0);
   await assert.rejects(runApproachComparison({ manifestPath: h.manifestPath, run: true, fetch: async () => { calls++; } }), /human review/);
   assert.equal(calls, 0);
@@ -80,7 +84,9 @@ test("all approaches share visual evidence and never send human labels; dispatch
   assert.equal(result.methods.find(item => item.method === "shuffled-consensus").usage.providerCalls, 28);
   assert.equal(result.methods.reduce((sum, method) => sum + method.usage.providerCalls, 0), result.usage.providerCalls);
   assert.ok(result.methods.every(method => typeof method.cases[0].abstainedTrials === "number"));
-  assert.ok(calls.filter(call => decisionMetadata(call).context.comparisonStage === "absolute").every(call => decisionMetadata(call).candidates.length === 1));
+  const absolute = calls.map(decisionMetadata).filter(metadata => metadata.context.comparisonStage === "absolute");
+  assert.equal(absolute.length, 48);
+  assert.ok(absolute.every(metadata => metadata.candidates.length === 1));
   await assert.rejects(runApproachComparison({ manifestPath: h.manifestPath, outDir, run: true, maxCalls: 94, env, fetch }), { code: "EEXIST" });
   assert.equal(calls.length, 94);
 });
@@ -91,21 +97,25 @@ test("review page hides model results, restricts image paths and rejects foreign
   const state = await (await fetch(`${review.url}/state`)).json();
   assert.equal(state.cases[0].candidates[0].relevance, null);
   assert.doesNotMatch(JSON.stringify(state), /rankings|confidence|matchScore/);
-  assert.equal((await fetch(`${review.url}/image/../../.env`)).status, 404);
+  // Encoded separators keep the second path under /image/; plain ones would be resolved before sending.
+  for (const key of ["0-0-missing", "..%2F..%2F.env"]) {
+    const missing = await fetch(`${review.url}/image/${key}`);
+    assert.equal(missing.status, 404); assert.deepEqual(await missing.json(), { error: "Image unavailable." });
+  }
   assert.equal((await fetch(`${review.url}/image/0-0-photo`)).headers.get("content-type"), "image/jpeg");
   const cases = state.cases.map(item => ({ id: item.id, noneSuitable: false, candidates: item.candidates.map(({ id, relevance, preferred }) => ({ id, relevance, preferred })) }));
-  const response = await fetch(`${review.url}/labels`, { method: "POST", headers: { "Content-Type": "application/json", Origin: "https://foreign.invalid", "X-Review-Token": state.token }, body: JSON.stringify({ revision: state.revision, complete: true, cases }) });
-  assert.equal(response.status, 403);
-  assert.equal(JSON.parse(await readFile(h.manifestPath, "utf8")).cases[0].review.humanReviewed, false);
-  const incomplete = await fetch(`${review.url}/labels`, { method: "POST", headers: { "Content-Type": "application/json", Origin: review.url, "X-Review-Token": state.token }, body: JSON.stringify({ revision: state.revision, complete: true, cases }) });
-  assert.equal(incomplete.status, 400);
   const headers = { "Content-Type": "application/json", Origin: review.url, "X-Review-Token": state.token };
+  const save = (body, sent = headers) => fetch(`${review.url}/labels`, { method: "POST", headers: sent, body: JSON.stringify({ revision: state.revision, complete: true, cases, ...body }) });
+  const { "X-Review-Token": _token, ...withoutToken } = headers;
+  for (const sent of [{ ...headers, Origin: "https://foreign.invalid" }, withoutToken, { ...headers, "X-Review-Token": "guess" }]) assert.equal((await save({}, sent)).status, 403);
+  assert.equal(JSON.parse(await readFile(h.manifestPath, "utf8")).cases[0].review.humanReviewed, false);
+  assert.equal((await save()).status, 400);
   cases[0].candidates.forEach((item, index) => { item.relevance = index === 0 ? 3 : 0; item.preferred = index === 0; });
-  const saved = await fetch(`${review.url}/labels`, { method: "POST", headers, body: JSON.stringify({ revision: state.revision, complete: false, cases }) });
+  const saved = await save({ complete: false });
   assert.equal(saved.status, 200);
   const savedBody = await saved.json();
   assert.equal(JSON.parse(await readFile(h.manifestPath, "utf8")).cases[0].review.humanReviewed, false);
-  const finished = await fetch(`${review.url}/labels`, { method: "POST", headers, body: JSON.stringify({ revision: savedBody.revision, complete: true, cases }) });
+  const finished = await save({ revision: savedBody.revision });
   assert.equal(finished.status, 200);
   const reviewed = JSON.parse(await readFile(h.manifestPath, "utf8"));
   assert.equal(reviewed.cases[0].review.humanReviewed, true);
@@ -147,7 +157,8 @@ for (const failurePhase of ["screening", "final"]) {
     const continuedLedger = JSON.parse(await readFile(path.join(nextDir, "run.json"), "utf8"));
     assert.deepEqual(continuedLedger.trials.slice(0, 3), JSON.parse(originalLedger).trials, "continuation preserves every previously attempted trial");
     assert.equal(result.methods.find(method => method.method === "absolute").usage.providerCalls, 48);
-    await assert.rejects(runApproachComparison({ manifestPath: h.manifestPath, previousRunPath, env: { ...env, OPENAI_DECISIONS_MODEL: "different-model" } }), /identical frozen/);
+    await assert.rejects(runApproachComparison({ manifestPath: h.manifestPath, previousRunPath, outDir: path.join(h.root, "mismatched-run"),
+      run: true, maxCalls: 94, env: { ...env, OPENAI_DECISIONS_MODEL: "different-model" }, fetch }), /identical frozen/);
     assert.equal(calls, firstCalls + 43);
   });
 }

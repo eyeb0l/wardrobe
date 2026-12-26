@@ -10,7 +10,7 @@ import test from "node:test";
 import sharp from "sharp";
 import { buildOutfitPrompt } from "./outfit-api.mjs";
 
-import { API, accessoryIdeas, plan, harness } from "./test-helpers/outfit-harness.mjs";
+import { API, accessoryIdeas, plan, harness, untilDispatched } from "./test-helpers/outfit-harness.mjs";
 
 test("configuration uses current model precedence, custom data root and numbered identity references", async (t) => {
   const h = await harness(t);
@@ -30,6 +30,13 @@ test("configuration uses current model precedence, custom data root and numbered
   await h.request("POST", `${API}/jobs`, { count: 1, modelReferenceId: "default" }, 400);
   const created = await h.create(1, { modelReferenceId: "model-reference-2" });
   assert.equal((await h.settled(created.id)).status, "review");
+  // With both available, the chosen reference is sent rather than the first one.
+  await writeFile(path.join(h.root, "identity.png"), h.identity);
+  h.setAnalysis([plan(2)]);
+  const chosen = await h.create(1, { modelReferenceId: "model-reference-2" });
+  assert.equal((await h.settled(chosen.id)).status, "review");
+  const sent = h.requests.filter((item) => item.kind === "edit").at(-1).images[0];
+  assert.ok((await sharp(sent.bytes).raw().toBuffer()).equals(await sharp(h.numberedIdentity).raw().toBuffer()), "the numbered reference is the picture sent");
 });
 
 for (const [overrides, imageModel] of [
@@ -119,23 +126,23 @@ test("counts, malformed bodies, unknown references and cross-site mutations fail
   assert.equal(h.requests.length, 0);
 });
 
-for (const [description, invalid, count] of [
-  ["unknown garment", [plan(1, ["top-3", "missing-id"])], 1],
-  ["two tops", [plan(1, ["top-3", "top-4", "bottom-1"])], 1],
-  ["duplicate garment", [plan(1, ["top-3", "bottom-1", "top-3"])], 1],
-  ["existing pair despite different shoes", [plan(1, ["top-1", "bottom-1", "shoe-1"])], 1],
-  ["duplicate new pairs despite accessories", [plan(1), plan(2, ["top-3", "bottom-1", "accessory-1"])], 2],
-  ["duplicate outfit IDs", [plan(1), { ...plan(2), id: "look-1" }], 2],
-  ["wrong result count", [], 1],
-  ["unsafe generated ID", [{ ...plan(), id: "../escape" }], 1],
-  ["missing outer construction", [{ ...plan(1, ["top-3", "bottom-1", "outer-1"]), outerLayerConstruction: "none" }], 1],
+for (const [description, invalid, count, reason] of [
+  ["unknown garment", [plan(1, ["top-3", "missing-id"])], 1, /missing or its local image is unavailable/],
+  ["two tops", [plan(1, ["top-3", "top-4", "bottom-1"])], 1, /exactly one top and bottom/],
+  ["duplicate garment", [plan(1, ["top-3", "bottom-1", "top-3"])], 1, /distinct local garment IDs/],
+  ["existing pair despite different shoes", [plan(1, ["top-1", "bottom-1", "shoe-1"])], 1, /repeated a top-and-bottom combination/],
+  ["duplicate new pairs despite accessories", [plan(1), plan(2, ["top-3", "bottom-1", "accessory-1"])], 2, /repeated a top-and-bottom combination/],
+  ["duplicate outfit IDs", [plan(1), { ...plan(2), id: "look-1" }], 2, /invalid or duplicate outfit IDs/],
+  ["wrong result count", [], 1, /wrong outfit count/],
+  ["unsafe generated ID", [{ ...plan(), id: "../escape" }], 1, /invalid or duplicate outfit IDs/],
+  ["missing outer construction", [{ ...plan(1, ["top-3", "bottom-1", "outer-1"]), outerLayerConstruction: "none" }], 1, /outer layer's construction/],
 ]) test(`invalid curation (${description}) never reaches the image API`, async (t) => {
   const h = await harness(t, { analysis: invalid });
   const created = await h.create(count);
   const job = await h.settled(created.id);
   assert.equal(job.status, "failed");
-  assert.ok(job.error);
-  assert.equal(h.requests.filter((item) => item.kind === "edit").length, 0);
+  assert.match(job.error, reason);
+  assert.deepEqual(h.requests.map((item) => item.kind), ["analysis"]);
   assert.equal((await h.request("GET", API)).outfits.length, 6);
 });
 
@@ -490,13 +497,20 @@ test("accessory suggestions use the configured vision model and outfit photo, pe
 });
 
 test("simultaneous accessory requests share a paid call and separate outfits retain their lists", async (t) => {
-  const h = await harness(t, { analysis: async () => { await delay(30); return Response.json({ output_text: JSON.stringify({ suggestions: accessoryIdeas }) }); } });
+  const otherIdeas = ["A slate wool scarf for contrast.", "Tan leather gloves to warm the palette."];
+  const h = await harness(t, { analysis: async (request) => {
+    await delay(30);
+    const suggestions = request.input[0].content[0].text.includes("Original 2") ? otherIdeas : accessoryIdeas;
+    return Response.json({ output_text: JSON.stringify({ suggestions }) });
+  } });
   const a = `${API}/original-1/accessories`, b = `${API}/original-2/accessories`;
   const results = await Promise.all([h.request('POST', a, {}), h.request('POST', a, {}), h.request('POST', b, {})]);
-  assert.ok(results.every(r => r.suggestions.length === 3));
+  assert.deepEqual(results.map(r => r.suggestions), [accessoryIdeas, accessoryIdeas, otherIdeas]);
   assert.equal(h.requests.length, 2);
   const cache = JSON.parse(await readFile(path.join(h.dataDir, 'outfit-accessories.json'), 'utf8'));
   assert.deepEqual(Object.keys(cache.outfits).sort(), ['original-1', 'original-2']);
+  assert.deepEqual(cache.outfits['original-1'].suggestions, accessoryIdeas);
+  assert.deepEqual(cache.outfits['original-2'].suggestions, otherIdeas);
 });
 
 test("accessory suggestions invalidate on photo or model change", async (t) => {
@@ -544,13 +558,13 @@ test("accessory response cannot be saved across an outfit photo change or restar
   const h = await harness(t, { analysis: () => new Promise(resolve => { release = () => resolve(Response.json({ output_text: JSON.stringify({ suggestions: accessoryIdeas }) })); }) });
   const endpoint = `${API}/original-1/accessories`;
   const changed = h.request('POST', endpoint, {}, 409);
-  while (!release) await delay(2);
+  await untilDispatched(changed, () => release);
   assert.equal((await h.request('GET', endpoint)).generating, true);
   await writeFile(path.join(h.dataDir, 'outfit-images/original-1.png'), await h.image('#445566'));
   release();await changed;
   release = null;
   const interrupted = h.request('POST', endpoint, {}, null);
-  while (!release) await delay(2);
+  await untilDispatched(interrupted, () => release);
   await h.restart({ viteOrder: true, freshModule: true });
   assert.equal((await interrupted).status, 503);
   release();await delay(10);
@@ -612,8 +626,9 @@ test("reading outfit settings transfers no image bytes and real generation still
   await writeFile(path.join(h.dataDir,'library.json'),JSON.stringify(h.items.map(item=>item.id==='top-5'?{...item,hidden:true}:item)));
   const refreshed=await withStorage(tracking,()=>h.request('GET',`${API}/config`));
   assert.equal(refreshed.counts.upperbody,5,'metadata updates and hidden records are resolved on every request');
+  assert.deepEqual(imageReads,[],'refreshed settings still download no images');
   const created=await withStorage(tracking,()=>h.create());await h.settled(created.id);
-  assert.ok(imageReads.length>0,'generation retains image validation');
+  assert.ok(imageReads.some(file=>path.basename(file)==='top-3.png'),'generation retains image validation');
   const prompt=h.requests.find(r=>r.kind==='analysis').request.input[0].content[0].text;
   assert.ok(!prompt.includes('top-6'),'damaged images are excluded before paid curation');
   assert.ok(!prompt.includes('top-5'),'hidden images are excluded before paid curation');
@@ -760,7 +775,7 @@ test("a marked outfit edit sends the photo first with its marks, then clears the
   assert.equal(plain.images.at(-1).name, "previous-attempt.png");
 });
 
-test("a failed marked edit keeps its marks for a collection retry, and an explicit retry replaces them", async (t) => {
+for (const [route, keepsMarks] of [["collection retry keeps", true], ["plain explicit retry drops", false]]) test(`a ${route} the marks of a failed marked edit`, async (t) => {
   const h = await harness(t);
   const job = await h.settled((await h.create()).id);
   const outfit = job.outfits[0];
@@ -771,9 +786,13 @@ test("a failed marked edit keeps its marks for a collection retry, and an explic
   assert.match(failed.outfits[0].error, /safety checks blocked the generated image/);
   assert.doesNotMatch(failed.outfits[0].error, /sexual/);
   h.setEdit(undefined);
-  await h.request("POST", `${API}/jobs/${job.id}/retry`, {}, 202);
-  await h.settled(job.id);
-  assert.equal(h.requests.filter((item) => item.kind === "edit").at(-1).images[0].name, "marked-photo.png");
+  if (keepsMarks) await h.request("POST", `${API}/jobs/${job.id}/retry`, {}, 202);
+  else await h.action(job, outfit, "retry", {});
+  assert.equal((await h.settled(job.id)).outfits[0].status, "review");
+  const edits = h.requests.filter((item) => item.kind === "edit");
+  assert.equal(edits.length, 3, "the first photo, the failed marked edit and this retry");
+  assert.equal(edits[2].form.has("markup"), keepsMarks);
+  assert.equal(edits[2].images[0].name, keepsMarks ? "marked-photo.png" : "identity.png");
 });
 
 test("an uploaded photo can be marked, but uploading discards marks for the photo it replaces", async (t) => {
@@ -783,8 +802,11 @@ test("an uploaded photo can be marked, but uploading discards marks for the phot
   const outfit = job.outfits[0];
   await h.action(job, outfit, "retry", { prompt: "Fix the collar.", markup: await outfitMarks(), baseImage: outfit.image });
   const failed = await h.settled(job.id);
+  const savedMarks = async () => JSON.parse(await readFile(path.join(h.dataDir, "outfit-jobs", job.id, "job.json"), "utf8")).outfits[0].internal.markup;
+  assert.ok(await savedMarks(), "the failed edit keeps its marks");
   const uploaded = await h.action(failed, failed.outfits[0], "upload", { imageDataUrl: `data:image/png;base64,${(await h.image("#887766", 1024, 1024)).toString("base64")}` });
-  const current = (uploaded.outfits || [])[0] || (await h.request("GET", `${API}/jobs/${job.id}`)).outfits[0];
+  assert.equal(await savedMarks(), undefined, "the upload discards marks drawn on the old photo");
+  const current = uploaded.outfits[0];
   h.setEdit(undefined);
   await h.request("POST", `${API}/jobs/${job.id}/outfits/${current.id}/retry`, { prompt: "Fix the collar.", markup: await outfitMarks(), baseImage: current.image }, 202);
   await h.settled(job.id);

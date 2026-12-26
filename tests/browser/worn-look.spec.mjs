@@ -5,7 +5,7 @@ import { healthOf, writeHealth } from './browser-health.mjs';
 const { photos, initial, saved } = wardrobeSeed({ scarf: 'own', dress: true });
 const test=base.extend({
   wardrobe:async({page,context},use,info)=>{
-    const state={items:structuredClone(initial),outfits:structuredClone(saved),plans:[],plansRevision:"initial",failCollection:false,garmentWears:[],removed:[],savePosts:[],failSave:false,loseSaveResponse:false,staleSave:false};
+    const state={items:structuredClone(initial),outfits:structuredClone(saved),plans:[],plansRevision:"initial",failCollection:false,garmentWears:[],removed:[],savePosts:[],failSave:false,loseSaveResponse:false,repaired:new Set()};
     const expectedStatus=(status,url)=>[409,503].includes(status)&&['/api/import/wardrobe','/api/import/wardrobe/availability','/api/outfits/plans','/api/outfits','/api/outfits/garment-wears','/api/outfits/worn-look'].includes(new URL(url).pathname.replace(/\/garment-wears\/[^/]+\/remove$/, '/garment-wears').replace(/\/garment-wears\/[^/]+\/look$/, '/worn-look'));
     const health = healthOf(page, {
       allowConsole: m => /409 \(Conflict\)|503 \(Service Unavailable\)/.test(m.text())&&['/api/import/wardrobe','/api/import/wardrobe/availability','/api/outfits/plans','/api/outfits','/api/outfits/garment-wears','/api/outfits/worn-look'].includes(new URL(m.location().url||'http://test').pathname.replace(/\/garment-wears\/[^/]+\/remove$/, '/garment-wears').replace(/\/garment-wears\/[^/]+\/look$/, '/worn-look')),
@@ -20,7 +20,7 @@ const test=base.extend({
       if(p.match(/^\/api\/outfits\/garment-wears\/[^/]+\/look$/)&&method==='POST'){
         const body=route.request().postDataJSON();state.savePosts.push(body);
         if(state.failSave)return route.fulfill({status:503,json:{error:'Could not save this look. Try again.'}});
-        if(state.staleSave)return route.fulfill({status:409,json:{error:'A selected piece changed. Refresh your wardrobe and review the look before saving.'}});
+        if(body.expectedPieces?.length!==body.garmentIds.length||body.expectedPieces.some((piece,i)=>piece.id!==body.garmentIds[i]||piece.revision!==state.items.find(item=>item.id===piece.id)?.revision))return route.fulfill({status:409,json:{error:'A selected piece changed. Refresh your wardrobe and review the look before saving.'}});
         const source=state.garmentWears.find(entry=>entry.id===p.split('/')[4]);
         if(!source)return route.fulfill({status:409,json:{error:'This wear entry was removed. Refresh your wear history.'}});
         const key=ids=>[...ids].sort().join('|');
@@ -45,7 +45,7 @@ const test=base.extend({
         const outfit=state.outfits.find(outfit=>p===`/api/outfits/${outfit.id}/favourite`);
         outfit.favourite=route.request().postDataJSON().favourite;return route.fulfill({json:outfit});
       }
-      if(p==='/api/import/library/broken.png')return route.fulfill({contentType:'image/png',body:'invalid image'});
+      if(p.startsWith('/api/import/library/broken'))return route.fulfill({contentType:'image/png',headers:{'cache-control':'no-store'},body:state.repaired.has(p)?Buffer.from(photos[0].split(',')[1],'base64'):'invalid image'});
       if(p.endsWith('/accessories'))return route.fulfill({json:{hasApiKey:false}});
       health.errors.push(`Unexpected API ${method} ${p}`);return route.fulfill({status:500,json:{}});
     });
@@ -100,7 +100,9 @@ test('save a worn combination, favourite it and plan tomorrow; no extra wear or 
   await expect(look.getByRole('button',{name:'Create modelled photo',exact:true})).toHaveCount(0);
   await look.getByRole('button',{name:'Add Everyday with a scarf to favourites',exact:true}).click();
   await look.getByRole('button',{name:'Plan for tomorrow',exact:true}).click();
-  await page.getByRole('dialog',{name:'Plan for tomorrow',exact:true}).getByRole('button',{name:'Save plan',exact:true}).click();
+  const chooser=page.getByRole('dialog',{name:'Plan for tomorrow',exact:true});
+  await chooser.getByRole('button',{name:'Save plan',exact:true}).click();
+  await expect(chooser).not.toBeVisible();
   await page.reload();
   await expect(page.getByRole('article',{name:'Tomorrow’s plan'}).getByRole('heading',{name:'Everyday with a scarf',exact:true})).toBeVisible();
   expect(wardrobe.outfits[4].favourite).toBe(true);
@@ -125,7 +127,9 @@ test('saving keeps selected laundry and Undo independent; saved look remains and
   await expect(modal(page).getByText('Look saved:',{exact:false})).toBeVisible();
   await modal(page).getByRole('button',{name:'Close',exact:true}).click();
   await bulk(page).getByRole('button',{name:'Undo',exact:true}).click();
-  expect(wardrobe.garmentWears).toHaveLength(0);expect(wardrobe.outfits).toHaveLength(5);
+  await expect(bulk(page).getByText('Wardrobe wear entry removed.',{exact:false})).toBeVisible();
+  expect(wardrobe.garmentWears).toHaveLength(0);
+  expect(wardrobe.outfits).toHaveLength(5);
   expect(wardrobe.items.find(item=>item.id==='olive').availability).toBe('laundry');
   await nav(page,'Outfits').click();
   const shortlist=page.getByRole('region',{name:'What to wear',exact:true});
@@ -142,14 +146,16 @@ test('failed saves and uncertain responses recover safely; stale revisions refre
   await modal(page).getByRole('button',{name:'Save look',exact:true}).click();
   await expect(modal(page).getByRole('alert')).toContainText('Could not save this look');
   expect(wardrobe.outfits).toHaveLength(4);
-  wardrobe.failSave=false;wardrobe.staleSave=true;
+  wardrobe.failSave=false;wardrobe.items.find(item=>item.id==='navy').revision='navy-edited';
   await modal(page).getByRole('button',{name:'Save look',exact:true}).click();
   await expect(modal(page).getByRole('alert')).toContainText('A selected piece changed');
   expect(wardrobe.savePosts[0].requestId).toBe(wardrobe.savePosts[1].requestId);
-  wardrobe.staleSave=false;wardrobe.loseSaveResponse=true;
+  wardrobe.loseSaveResponse=true;
   await modal(page).getByRole('button',{name:'Save look',exact:true}).click();
   await expect(modal(page).getByText('Look saved:',{exact:false})).toBeVisible();
   expect(wardrobe.savePosts[2].requestId).not.toBe(wardrobe.savePosts[1].requestId);
+  const expected=navy=>[{id:'navy',revision:navy},{id:'stone',revision:'stone'},{id:'solo',revision:'solo'}];
+  expect(wardrobe.savePosts.map(post=>post.expectedPieces)).toEqual([expected('navy'),expected('navy'),expected('navy-edited')]);
   expect(wardrobe.outfits).toHaveLength(5);
 });
 
@@ -160,11 +166,20 @@ test('reloaded entries open from garment history; missing cutouts, removed entri
   const viewer=page.getByRole('dialog',{name:'Selected wardrobe item',exact:true});
   await viewer.getByText('Log another date or edit Wardrobe entries',{exact:true}).click();
   await viewer.getByRole('button',{name:'Save as a look',exact:true}).click();await fillLook(page);
-  wardrobe.items.find(item=>item.id==='navy').image='/api/import/library/broken.png';
+  const navy=wardrobe.items.find(item=>item.id==='navy');
+  navy.image='/api/import/library/broken-once.png';
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
   await expect(modal(page).getByRole('button',{name:'Retry cutouts',exact:true})).toBeVisible();
   await expect(modal(page).getByRole('button',{name:'Save look',exact:true})).toBeDisabled();
-  wardrobe.items.find(item=>item.id==='navy').image=photos[0];
+  wardrobe.repaired.add(navy.image);
+  await modal(page).getByRole('button',{name:'Retry cutouts',exact:true}).click();
+  await expect(modal(page).getByRole('button',{name:'Save look',exact:true})).toBeEnabled();
+  // A replaced image recovers on the next refresh, without Retry.
+  navy.image='/api/import/library/broken-replaced.png';
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(modal(page).getByRole('button',{name:'Retry cutouts',exact:true})).toBeVisible();
+  await expect(modal(page).getByRole('button',{name:'Save look',exact:true})).toBeDisabled();
+  navy.image=photos[0];
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
   await expect(modal(page).getByRole('button',{name:'Save look',exact:true})).toBeEnabled();
   wardrobe.failCollection=true;

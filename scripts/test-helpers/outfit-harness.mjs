@@ -46,6 +46,16 @@ function isolateEnv(t) {
   for (const name of ISOLATED_ENV) delete process.env[name];
 }
 
+// Waits until a mocked provider holds a request. If the request finishes first,
+// or never gets that far, this fails instead of polling forever.
+async function untilDispatched(request, dispatched) {
+  let finished = false;
+  const finish = () => { finished = true; };
+  request.then(finish, finish);
+  for (let attempt = 0; attempt < 2500 && !finished && !dispatched(); attempt += 1) await delay(2);
+  assert.ok(dispatched(), "the request ended or stalled before reaching the provider");
+}
+
 async function harness(t, { env = {}, timeoutMs, seed = true, edit, analysis, beforePaidCall } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "wardrobe-outfits-test-"));
   let plugin, handler;
@@ -60,7 +70,9 @@ async function harness(t, { env = {}, timeoutMs, seed = true, edit, analysis, be
   const image = async (color, width = 64, height = 64) => sharp({ create: { width, height, channels: 4, background: color } }).png().toBuffer();
   const identity = await image("#eeccaa", 60, 80);
   await writeFile(path.join(root, "identity.png"), identity);
-  await writeFile(path.join(dataDir, "model-reference-2.png"), identity);
+  // A different picture, so a test can tell which reference was sent.
+  const numberedIdentity = await image("#336699", 60, 80);
+  await writeFile(path.join(dataDir, "model-reference-2.png"), numberedIdentity);
   const output = await image("#aa9988");
   const items = [];
   const bytesById = new Map();
@@ -152,8 +164,8 @@ async function harness(t, { env = {}, timeoutMs, seed = true, edit, analysis, be
   }
   const create = (count = 1, extra = {}) => request("POST", `${API}/jobs`, { count, modelReferenceId: "default", ...extra }, 202);
   const action = (job, outfit, name, body, status = name === "retry" ? 202 : 200) => request("POST", `${API}/jobs/${job.id}/outfits/${outfit.id}/${name}`, body, status);
-  return { root, dataDir, originals, items, identity, output, bytesById, requests, request, settled, create, action, restart, image, makePlugin, close: () => plugin.closeBundle(), requestPlugin: (instance, ...args) => sendRequest(middleware(instance), ...args),
+  return { root, dataDir, originals, items, identity, numberedIdentity, output, bytesById, requests, request, settled, create, action, restart, image, makePlugin, close: () => plugin.closeBundle(), requestPlugin: (instance, ...args) => sendRequest(middleware(instance), ...args),
     setAnalysis(value) { analysisResult = value; }, setEdit(value) { editResponse = value; }, setDecisions(value) { decisionResponse = value; } };
 }
 
-export { API, accessoryIdeas, plan, harness };
+export { API, accessoryIdeas, plan, harness, untilDispatched };

@@ -40,19 +40,20 @@ test("cloud contained files batch fresh minimal metadata and reject unsafe or no
   await h.store.withLease(async () => {
     await h.store.mkdir(directory);
     await h.store.mkdir(`${directory}/nested`);
+    await h.store.writeFile(`${directory}/nested/one.png`, Buffer.from([0, 1, 2]));
     for (const name of names) await h.store.writeFile(`${directory}/${name}`, Buffer.from([0, 1, 2]));
     await h.store.writeFile(`${directory}/state.json`, '{"private":"metadata content"}');
   });
   const queries = [], query = h.database.query;
   h.database.query = async (sql, values) => { queries.push({ sql, values }); return query(sql, values); };
-  const candidates = [...names, "state.json", "nested", "missing.png", "../escape.png", "/etc/passwd", "a/b.png",
+  const candidates = [...names, "state.json", "nested", "missing.png", "../escape.png", "/etc/passwd", "nested/one.png",
     "", ".", "..", "a\\b.png", "a\0b.png", null, 7, names[0]];
   const found = await withStorage(h.store, () => containedFiles(directory, candidates));
   assert.deepEqual([...found], [...names, "state.json"].map((name) => [name, `${directory}/${name}`]));
   assert.equal(queries.length, 1, "all candidate checks share one fresh query");
   assert.match(queries[0].sql, /^SELECT path, kind FROM wardrobe_files /);
   assert.equal(h.reads.length, 0, "metadata checks do not read Blob bodies");
-  assert.ok(queries[0].values[0].every((file) => file === directory || file.startsWith(`${directory}/`)));
+  assert.deepEqual(new Set(queries[0].values[0]), new Set([directory, ...[...names, "state.json", "nested", "missing.png"].map((name) => `${directory}/${name}`)]));
   await h.store.withLease(async () => {
     await h.store.rm(`${directory}/${names[0]}`);
     await h.store.rm(`${directory}/${names[1]}`);
@@ -63,6 +64,7 @@ test("cloud contained files batch fresh minimal metadata and reject unsafe or no
   const fresh = await h.store.containedFiles(directory, [...candidates, "renamed.png"]);
   assert.equal(queries.length, 1);
   for (const name of names.slice(0, 3)) assert.equal(fresh.has(name), false, "deletion, retyping and rename remain fresh");
+  assert.equal(fresh.has("nested/one.png"), false, "the store itself refuses nested names");
   assert.equal(fresh.get("renamed.png"), `${directory}/renamed.png`);
   assert.equal((await h.store.containedFiles(`${directory}/missing`, names)).size, 0);
   assert.equal((await h.store.containedFiles(`${directory}/state.json`, names)).size, 0);
@@ -272,7 +274,8 @@ test("concurrent exclusive publications produce one winner and preserve its byte
     ]);
     assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
     assert.equal(results.find((result) => result.status === "rejected").reason.code, "EEXIST");
-    assert.ok(['"one"', '"two"'].includes(await store.readFile(`${CLOUD_ROOT}/unique.json`, "utf8")));
+    const winner = results.findIndex((result) => result.status === "fulfilled");
+    assert.equal(await store.readFile(`${CLOUD_ROOT}/unique.json`, "utf8"), ['"one"', '"two"'][winner]);
   });
 });
 
@@ -433,11 +436,12 @@ test('garment availability batches persist through the cloud store and conflict 
   await h.store.withLease(() => withStorage(h.store, () => setLibraryAvailability(file, payload)));
   const other = h.other();
   const fresh = await withStorage(other, async () => (await readLibrary(file)).map(publicLibraryItem));
-  assert.ok(fresh.every(item => item.availability === 'laundry'));
+  assert.deepEqual(fresh.map(item => [item.id, item.availability]), [['top', 'laundry'], ['bottom', 'laundry']]);
   assert.deepEqual(fresh[0].custom, { keep: true });
   await assert.rejects(other.withLease(() => withStorage(other, () => setLibraryAvailability(file, payload))), error => error.status === 409);
   await other.withLease(() => withStorage(other, () => setLibraryAvailability(file, { availability: 'ready', items: fresh.map(({ id, revision }) => ({ id, revision })) })));
-  assert.ok((await withStorage(h.store, () => readLibrary(file))).every(item => item.availability === 'ready'));
+  const returned = await withStorage(h.store, () => readLibrary(file));
+  assert.deepEqual(returned.map(item => [item.id, item.availability]), [['top', 'ready'], ['bottom', 'ready']]);
 });
 
 test('plans, outfit confirmation, direct wear and worn-look saves persist across independent hosted clients under writer leases', async t => {

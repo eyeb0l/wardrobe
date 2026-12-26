@@ -11,6 +11,10 @@ import { wardrobeOutfitApi } from './outfit-api.mjs';
 const API = '/api/outfits';
 const timestamp = '2026-09-20T00:00:00.000Z';
 
+// Batched lookups pass their paths as one array parameter, so look inside those too.
+const queriesMention = (queries, fragments) => queries.some(({ values }) =>
+  values.flat(Infinity).some(value => typeof value === 'string' && fragments.some(fragment => value.includes(fragment))));
+
 async function harness(t) {
   const pg = new PGlite();
   const queries = [], reads = [], blobs = new Map();
@@ -112,7 +116,7 @@ test('accepted list, image 304 and accessory checks do not hydrate historical jo
   const baseline = await measure(h, actions);
   for (let index = 0; index < 25; index++) await h.writeJob(h.job());
   assert.deepEqual(await measure(h, actions, () => {
-    assert.ok(h.queries.every(({ values }) => !values.some(value => typeof value === 'string' && value.includes('/outfit-jobs'))));
+    assert.ok(!queriesMention(h.queries, ['/outfit-jobs']));
   }), baseline);
   t.diagnostic(`Local database calls with 0 or 25 jobs: list=${baseline[0].queries}, original 304=${baseline[1].queries}, accessories=${baseline[2].queries}`);
 });
@@ -209,7 +213,7 @@ test('individual job polls and candidate 304s read only the fresh requested job'
   const unrelated = [];
   for (let index = 0; index < 25; index++) { const job = h.job(); unrelated.push(job.id); await h.writeJob(job); }
   assert.deepEqual(await measure(h, actions, () => {
-    assert.ok(h.queries.every(({ values }) => !values.some(value => typeof value === 'string' && unrelated.some(id => value.includes(id)))));
+    assert.ok(!queriesMention(h.queries, unrelated));
   }), baseline);
   await h.store.withLease(async () => {
     const file = `${CLOUD_ROOT}/outfit-jobs/${target.id}/candidate.png`;
@@ -276,7 +280,7 @@ test('hosted writers and worker steps read only indexed open jobs, independent o
     const plugin = await writable();
     const config = await call(plugin, 'GET', `${API}/config`);
     const queries = h.queries.length;
-    assert.ok(h.queries.every(({ values }) => !values.some(value => typeof value === 'string' && history.some(id => value.includes(id)))), 'completed jobs are never read');
+    assert.ok(!queriesMention(h.queries, history), 'completed jobs are never read');
     return { queries, available: config.body.availableCombinations, plugin };
   };
   await addHistory(3);

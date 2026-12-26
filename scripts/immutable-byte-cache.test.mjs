@@ -13,7 +13,7 @@ test('immutable bytes coalesce concurrent reads, isolate mutations, and retry fa
 });
 
 test('byte and entry limits evict least recently used files; oversized files are not retained',async()=>{
-  const read=immutableByteCache({maxBytes:8,maxEntryBytes:5,maxEntries:2});const counts={};
+  const read=immutableByteCache({maxBytes:8,maxEntryBytes:5});const counts={};
   const get=(key,size=4)=>read(key,async()=>{counts[key]=(counts[key]||0)+1;return Buffer.alloc(size,1)});
   await get('a');await get('b');await get('a');await get('c');await get('b');
   assert.deepEqual(counts,{a:1,b:2,c:1});

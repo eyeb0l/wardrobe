@@ -41,7 +41,9 @@ test('mask changes only alpha, preserving original colors and dimensions', async
 test('invalid, empty, solid, mismatched and oversized masks fail before saving', async () => {
   const original = await fixture();
   const blank = async (color, width = 100) => sharp({ create: { width, height: 120, channels: 3, background: color } }).png().toBuffer();
-  for (const value of ['no mask', url(Buffer.from('not png')), url(await blank('#000')), url(await blank('#fff')), url(await blank('#fff', 80)), `data:image/png;base64,${'a'.repeat(3 * 1024 * 1024)}`]) {
+  await assert.rejects(applyProductMask(original, url(await blank('#fff', 80))), { status: 400, message: /does not match this image/ });
+  await assert.rejects(applyProductMask(original, `data:image/png;base64,${'a'.repeat(3 * 1024 * 1024)}`), { status: 400, message: /smaller than 2 MB/ });
+  for (const value of ['no mask', url(Buffer.from('not png')), url(await blank('#000')), url(await blank('#fff'))]) {
     await assert.rejects(applyProductMask(original, value), error => error.status === 400);
   }
 });

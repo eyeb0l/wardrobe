@@ -149,12 +149,17 @@ test('a stale focus refresh cannot overwrite a newly saved favourite', async ({ 
   wardrobe.delayRead = new Promise(resolve => { release = resolve; });
   const started = page.waitForRequest(r => new URL(r.url()).pathname === '/api/outfits');
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await started;
+  const stale = await started;
+  // The delayed reply has copied the collection before the favourite is saved.
+  await expect.poll(() => wardrobe.delayRead).toBe(null);
+  const cancelled = page.waitForEvent('requestfailed', request => request === stale);
   await page.getByRole('button', { name: 'Add Dinner by the river to favourites' }).click();
   await expect(page.getByRole('button', { name: 'Remove Dinner by the river from favourites' })).toBeVisible();
   release();
+  expect((await cancelled).failure().errorText).toContain('ERR_ABORTED');
   await page.getByRole('button', { name: 'Favourites', exact: true }).click();
   await expect(page.locator('.outfit-card')).toHaveCount(1);
+  await expect(page.locator('.outfit-card')).toHaveAccessibleName('View Dinner by the river');
   await page.reload();
   await expect(page.getByRole('button', { name: 'Remove Dinner by the river from favourites' })).toBeVisible();
 });

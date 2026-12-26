@@ -46,25 +46,24 @@ const job = (stageName, status, attempts = 0) => ({
   },
 });
 
-test("import outbox recovery discovers exact current queued, pending, and processing task identities without writes", async (t) => {
+test("import outbox recovery discovers exact current queued, pending, processing, and cleaning task identities without writes", async (t) => {
   const h = await harness(t);
   const queued = job("garment", "queued", 2);
   const pending = job("modeled", "pending", 1);
   pending.generationId = randomUUID();
   pending.modeledReplacement = true;
   const processing = job("modeled", "processing", 3);
-  const jobs = [queued, pending, processing];
+  const cleaning = job("garment", "cleaning", 4);
+  const jobs = [queued, pending, processing, cleaning];
   for (const current of jobs) await h.save(current);
   const snapshots = await Promise.all(jobs.map((current) => readFile(path.join(h.jobsDir, current.id, "job.json"), "utf8")));
   const tasks = await h.plugin.pendingTasks();
-  assert.equal(tasks.length, 3);
-  for (const current of jobs) {
-    const stageName = current === queued ? "garment" : "modeled";
-    const stage = current.stages[stageName];
+  assert.equal(tasks.length, 4);
+  // Work already sent to the provider keeps its paid attempt number.
+  for (const [current, stageName, attempt] of [[queued, "garment", 3], [pending, "modeled", 2], [processing, "modeled", 3], [cleaning, "garment", 4]]) {
     assert.deepEqual(tasks.find((task) => task.jobId === current.id), {
-      kind: "import", jobId: current.id, stageName, taskId: stage.taskId,
-      attempt: stage.attempts + (stage.status === "processing" ? 0 : 1),
-      generationId: current.generationId || null,
+      kind: "import", jobId: current.id, stageName, taskId: current.stages[stageName].taskId,
+      attempt, generationId: current.generationId || null,
     });
   }
   assert.deepEqual(await Promise.all(jobs.map((current) => readFile(path.join(h.jobsDir, current.id, "job.json"), "utf8"))), snapshots);
@@ -80,7 +79,7 @@ test("import outbox recovery ignores finished, malformed, and superseded stages"
   const noIdentity = job("garment", "pending"); delete noIdentity.stages.garment.taskId; invalid.push(noIdentity);
   const invalidIdentity = job("garment", "queued"); invalidIdentity.stages.garment.taskId = "old"; invalid.push(invalidIdentity);
   const cropReview = job("garment", "queued"); cropReview.stages.crop.status = "review"; invalid.push(cropReview);
-  const rejected = job("modeled", "queued"); rejected.stages.crop.status = "rejected"; invalid.push(rejected);
+  const rejected = job("garment", "queued"); rejected.stages.modeled.status = "rejected"; invalid.push(rejected);
   const unapprovedGarment = job("modeled", "queued"); unapprovedGarment.stages.garment.status = "review"; invalid.push(unapprovedGarment);
   const replacingGarment = job("garment", "queued"); replacingGarment.modeledReplacement = true; invalid.push(replacingGarment);
   const wrongId = job("garment", "queued"); await h.save(wrongId, randomUUID());
@@ -89,9 +88,9 @@ test("import outbox recovery ignores finished, malformed, and superseded stages"
     const badAttempt = job("garment", "queued", attempts); invalid.push(badAttempt);
   }
   invalid.push(job("modeled", "processing", 0));
+  const malformedId = job("garment", "queued"); malformedId.id = "a".repeat(36); invalid.push(malformedId);
   for (const current of invalid) await h.save(current);
   await h.save("{broken", randomUUID());
-  await h.save(job("garment", "queued"), "not-a-job");
   await writeFile(path.join(h.jobsDir, randomUUID()), "not-a-directory");
   const before = await readdir(h.jobsDir);
   assert.deepEqual(await h.plugin.pendingTasks(), []);

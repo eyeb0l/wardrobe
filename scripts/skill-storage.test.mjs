@@ -36,9 +36,16 @@ async function setup(t) {
   return {root,store,objects,reads,pg,cutout,opaque,item,manifest,selected,options:{items:root+'/items',modeled:root+'/modeled',manifest,selected},other:()=>createCloudStore({database,blob})};
 }
 
-test('target selection is explicit and never falls back to local on cloud failure',async()=>{
+test('target selection is explicit and never falls back to local without cloud credentials',async t=>{
   await assert.rejects(skillStorage({}),/Select --target/);
   await assert.rejects(skillStorage({target:'cloud',dataDir:'/tmp/data'}),/cannot be combined/);
+  const names=['DATABASE_URL','BLOB_READ_WRITE_TOKEN'], previous=names.map(name=>process.env[name]);
+  const setEnv=values=>names.forEach((name,index)=>{if(values[index]===undefined)delete process.env[name];else process.env[name]=values[index];});
+  t.after(()=>setEnv(previous));
+  for(const values of [[],['postgres://unused.invalid/db'],[undefined,'unused-token']]) {
+    setEnv(values);
+    await assert.rejects(skillStorage({target:'cloud'}),/needs DATABASE_URL and BLOB_READ_WRITE_TOKEN/);
+  }
 });
 
 test('snapshot reads original bytes and metadata without any cloud mutations, rejects reuse and changing data',async t=>{

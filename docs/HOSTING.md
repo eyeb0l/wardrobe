@@ -78,7 +78,7 @@ Shopping additionally requires `WARDROBE_DECISIONS_SHOPPING_OVERLAP_ENABLED=1`. 
 
 ## Release code and retain data
 
-Run `npm test` and `npm run build:vercel` before release. Push reviewed code to the connected production branch, or make a Vercel CLI source deployment from the project checkout. `build:vercel` builds the frontend, hosted API, and workflows together.
+Run the Node tests listed in [CONTRIBUTING.md](../CONTRIBUTING.md) and `npm run build:vercel` before release. Push reviewed code to the connected production branch, or make a Vercel CLI source deployment from the project checkout. `build:vercel` builds the frontend, hosted API, and workflows together.
 
 Source deployments preserve Neon and Blob data when storage connections and production environment variables remain unchanged. A deployment rollback changes code, not data. If an older release served this store (for example after a rollback), delete `outfit-jobs/.open-jobs.json` when rolling forward so outfit reservations are rebuilt (see [outfits](OUTFITS.md)). After deploying a release that adds schema, run the [schema upgrade](#schema-upgrades) once. Local `npm run dev` uses its own filesystem; hosted edits and new photos do not appear in local `data/` automatically.
 

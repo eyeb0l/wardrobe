@@ -76,11 +76,12 @@ Plain black/brown tights, invisible basics and plain neutral shoes when no shoe 
 
 ```sh
 node --test scripts/decisions.test.mjs scripts/outfit-discovery.test.mjs scripts/decision-review.test.mjs scripts/import-job-api.test.mjs
-npm test
 npm run check
 npm run build:vercel
 git diff --check
 ```
+
+Then run the full Node suite listed in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 Use synthetic fixtures for contract, cache, quota, timeout, refusal, origin, deletion/replacement and review-state tests. Browser verification should cover image checks, search, refinements without another request, swaps, empty/error states and phone widths.
 

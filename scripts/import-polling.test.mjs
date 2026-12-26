@@ -14,11 +14,11 @@ test("import polling fetches only jobs whose generation can advance without a de
     job("modeled-ready", "approved", "approved", "ready"),
     job("garment-failed", "approved", "failed"),
     job("modeled-failed", "approved", "approved", "failed"),
-    job("complete", "approved", "approved", "approved", "complete"),
-    job("rejected", "approved", "approved", "rejected"),
+    job("complete", "approved", "approved", "queued", "complete"),
+    job("rejected", "approved", "queued", "rejected"),
   ];
   const active = [
-    ...["pending", "queued", "processing"].map((state) => job(`garment-${state}`, "approved", state)),
+    ...["pending", "queued", "processing", "cleaning"].map((state) => job(`garment-${state}`, "approved", state)),
     ...["pending", "queued", "processing"].map((state) => job(`modeled-${state}`, "approved", "approved", state)),
   ];
   assert.deepEqual(activeImportJobIds([...waiting, ...active]), active.map(({ id }) => id));
@@ -40,12 +40,14 @@ test("approval, restored pending work and retries resume polling; review stops i
   for (const [state, expected] of stages) assert.deepEqual(activeImportJobIds([state]), expected);
 });
 
-test("progress polling reads every active job in one capped request per tick", () => {
-  const ids = Array.from({ length: POLL_BATCH_SIZE + 1 }, (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`);
+test("progress polling reads every active job in batches within the server limit", () => {
+  const ids = Array.from({ length: 33 }, (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`);
   assert.deepEqual(importPollUrls("/api/import/jobs", ids.slice(0, 2)), [`/api/import/jobs?ids=${ids[0]},${ids[1]}`]);
-  const urls = importPollUrls("/api/import/jobs", ids);
-  assert.equal(urls.length, 2);
-  assert.equal(urls[0].split("=")[1].split(",").length, POLL_BATCH_SIZE);
+  assert.equal(POLL_BATCH_SIZE, 32, "the import API rejects more than 32 IDs");
+  assert.deepEqual(importPollUrls("/api/import/jobs", ids), [
+    `/api/import/jobs?ids=${ids.slice(0, 32).join(",")}`,
+    `/api/import/jobs?ids=${ids[32]}`,
+  ]);
   assert.deepEqual(importPollUrls("/api/import/jobs", []), []);
 });
 

@@ -5,7 +5,7 @@ import { healthOf, writeHealth } from './browser-health.mjs';
 const { initial, saved } = wardrobeSeed({ rust: 'laundry', scarf: null, variation: false, history: false });
 const test=base.extend({
   wardrobe:async({page,context},use,info)=>{
-    const state={items:structuredClone(initial),outfits:structuredClone(saved),failWrite:false,failRead:false,conflict:false,plans:[],plansRevision:"initial",failCollection:false,planGate:null};
+    const state={items:structuredClone(initial),outfits:structuredClone(saved),failWrite:false,failRead:false,conflict:false,plans:[],plansRevision:"initial",posts:[],failCollection:false,planGate:null};
     const expectedStatus=(status,url)=>[409,503].includes(status)&&['/api/import/wardrobe','/api/import/wardrobe/availability','/api/outfits/plans','/api/outfits'].includes(new URL(url).pathname);
     const health = healthOf(page, {
       allowConsole: m => /409 \(Conflict\)|503 \(Service Unavailable\)/.test(m.text())&&['/api/import/wardrobe','/api/import/wardrobe/availability','/api/outfits/plans','/api/outfits'].includes(new URL(m.location().url||'http://test').pathname),
@@ -26,6 +26,7 @@ const test=base.extend({
       const wear=p.match(/^\/api\/outfits\/([^/]+)\/wears(?:\/([^/]+)\/remove)?$/);
       if(wear&&method==='POST'){
         const outfit=state.outfits.find(o=>o.id===wear[1]),body=route.request().postDataJSON();
+        if(!wear[2]&&(body.planDate!==body.date||body.plansRevision!==state.plansRevision||!state.plans.some(plan=>plan.date===body.date&&plan.outfitId===outfit.id)))return route.fulfill({status:409,json:{error:'Your plan changed. Refresh and try again.'}});
         if(wear[2])outfit.wearHistory=outfit.wearHistory.filter(e=>e.id!==wear[2]);
         else outfit.wearHistory=[...(outfit.wearHistory||[]),{id:crypto.randomUUID(),date:body.date,garmentIds:body.garmentIds||outfit.garmentIds,createdAt:'2026-10-22T12:00:00Z'}];
         return route.fulfill({json:outfit});
@@ -41,6 +42,8 @@ const test=base.extend({
   },
 });
 
+// India has no daylight saving, so plan saves carry a fixed, non-zero offset.
+test.use({timezoneId:'Asia/Kolkata'});
 const plans=page=>page.getByRole('region',{name:'Your plans'});
 const day=(page,tomorrow=false)=>plans(page).getByRole('article',{name:tomorrow?'Tomorrow’s plan':'Today’s plan'});
 async function choose(page,id='navy-look',tomorrow=false){
@@ -82,6 +85,7 @@ test('plan from a saved look, persist, move over another plan, confirm wear and 
   await moving.getByRole('button',{name:'Move plan',exact:true}).click();
   await expect(day(page,true).getByRole('button',{name:'Choose look',exact:true})).toBeVisible();
   expect(wardrobe.plans).toEqual([{date:'2026-10-22',outfitId:'navy-look'}]);
+  expect(wardrobe.posts.at(-1)).toMatchObject({date:'2026-10-22',fromDate:'2026-10-23',timezoneOffset:-330});
   await day(page).getByRole('button',{name:'Wore this',exact:true}).click();
   const details=page.getByRole('dialog',{name:'An easy morning',exact:true});
   await expect(details.getByRole('button',{name:'Undo',exact:true})).toBeVisible();
@@ -161,7 +165,11 @@ test('change one piece saves a separate variation and explicitly updates the pla
   await chooser.screenshot({path:info.outputPath('plan-variation.png')});
   await chooser.getByRole('button',{name:'Save plan',exact:true}).click();
   await expect(day(page,true).getByRole('heading',{name:'An olive morning'})).toBeVisible();
-  expect(wardrobe.outfits.find(o=>o.id==='navy-look').garmentIds).toEqual(['navy','stone']);
+  await page.getByRole('button',{name:'View An easy morning',exact:true}).click();
+  const original=page.getByRole('dialog',{name:'An easy morning',exact:true}).getByRole('region',{name:'Pieces in this outfit'});
+  await expect(original.getByRole('img')).toHaveCount(2);
+  await expect(original.getByRole('img',{name:'Navy blouse',exact:true})).toBeVisible();
+  await expect(original.getByRole('img',{name:'Stone trousers',exact:true})).toBeVisible();
 });
 
 test('local day rollover preserves unconfirmed plans without inventing wear history',async({page,wardrobe})=>{

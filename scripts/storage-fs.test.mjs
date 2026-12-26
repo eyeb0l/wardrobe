@@ -23,6 +23,7 @@ test("contained files retain realpath, regular-file and symlink containment chec
   const directory = path.join(root, "images");
   await fs.mkdir(directory);
   await fs.mkdir(path.join(directory, "nested"));
+  await fs.writeFile(path.join(directory, "nested", "one.png"), "nested");
   await fs.writeFile(path.join(directory, "one.png"), "one");
   await fs.writeFile(path.join(root, "outside.png"), "outside");
   await fs.symlink(path.join(directory, "one.png"), path.join(directory, "inside.png"));

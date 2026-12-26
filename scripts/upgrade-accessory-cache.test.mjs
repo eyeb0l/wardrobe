@@ -111,8 +111,15 @@ test('replacement during hashing and loss of the writer lease prevent publicatio
   } };
   await assert.rejects(h.run(true, replacing), /image changed/);
   assert.deepEqual(await h.readCache(), h.original);
-  const failing = { ...h.fresh(), assertLease: async () => { throw new Error('Lease expired'); } };
-  await assert.rejects(h.run(true, failing), /Lease expired/);
+  // The lease is valid until the image has been read, so only the check before publishing can stop this.
+  const leased = h.fresh();
+  let imageRead = false;
+  const expiring = { ...leased,
+    async readFile(source, ...args) { const value = await leased.readFile(source, ...args); if (source === file) imageRead = true; return value; },
+    async assertLease() { if (imageRead) throw new Error('Lease expired'); return leased.assertLease(); },
+  };
+  await assert.rejects(h.run(true, expiring), /Lease expired/);
+  assert.equal(imageRead, true);
   assert.deepEqual(await h.readCache(), h.original);
 });
 

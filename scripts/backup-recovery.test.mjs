@@ -71,7 +71,7 @@ test('restore leaves original user bytes and backup inputs intact while reportin
   assert.equal(result.pausedJobs, 0);
   assert.deepEqual(result.excludedPaths, ['.blob-gc-state.json', 'jobs/id/job.json.uuid.tmp']);
   for (let index = 0; index < files.length; index++) assert.deepEqual(files[index].bytes, before[index]);
-  for (const file of result.files) assert.deepEqual(file.bytes, files.find(source => source.name === file.name).bytes);
+  assert.deepEqual(result.files, files.slice(0, 3));
   result.files[0].bytes.fill(0);
   assert.deepEqual(library.bytes, before[0], 'returned bytes never mutate the immutable backup');
 });
@@ -125,9 +125,9 @@ test('active tasks and current destination deliveries become terminal before any
     withLease: callback => callback(),
     readFile: (file, encoding) => readFile(path.join(root, file.slice('/wardrobe-data/'.length)), encoding),
   };
-  for (const file of result.files) {
-    const task = JSON.parse(file.bytes);
-    assert.ok(['done', 'failed'].includes(task.state));
+  for (const file of [historical, pending, running, liveOnly]) {
+    const task = parsed(result, file.name);
+    assert.equal(task.state, file === historical ? 'done' : 'failed');
     assert.equal(task.runId, 'historical-workflow', 'the dispatched run is retained as evidence');
     assert.deepEqual(await executeCloudTask(task.id, 0, { store, enabled: () => true,
       reserve: () => assert.fail('Restored tasks must not reserve a paid request'),

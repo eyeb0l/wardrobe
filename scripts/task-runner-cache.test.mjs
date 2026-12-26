@@ -4,7 +4,7 @@ import { registerHooks } from "node:module";
 import test from "node:test";
 import { CLOUD_ROOT, createCloudStore } from "./cloud-store.mjs";
 import { currentStorage, readFile, withStorage } from "./storage-fs.mjs";
-import { createTask } from "../server/task-store.mjs";
+import { createTask, readTask } from "../server/task-store.mjs";
 import { testDatabase } from "./test-helpers/cloud-fixtures.mjs";
 
 test("default task workers reuse bounded image bytes while paths, leases and injected clients stay fresh", async (t) => {
@@ -80,6 +80,9 @@ test("default task workers reuse bounded image bytes while paths, leases and inj
   await write(() => writer.rm(image));
   expected = null;
   await executeCloudTask(task.id, 3, options);
+  // The runner records a failed step instead of throwing, so an assertion that
+  // fails inside runTask only shows up here.
+  assert.equal((await withStorage(writer, () => readTask(task.id))).state, "done");
   await executeCloudTask(task.id, 3, options);
   assert.equal(downloads, 2, "deleted paths cannot expose cached bytes");
   assert.equal(reservations, 4, "duplicate delivery does not reserve or run paid work again");
@@ -89,9 +92,13 @@ test("default task workers reuse bounded image bytes while paths, leases and inj
   const injectedTask = await write(() => createTask({ kind: "outfit", taskId: randomUUID() }));
   for (let step = 0; step < 2; step += 1) {
     expectedStore = makeStore();
-    await executeCloudTask(injectedTask.id, step, { ...options, store: expectedStore });
+    assert.deepEqual(await executeCloudTask(injectedTask.id, step, { ...options, store: expectedStore }), { more: true });
   }
   assert.equal(downloads, 4, "separate injected clients do not share their byte caches");
+  expectedStore = undefined;
+  assert.deepEqual(await executeCloudTask(injectedTask.id, 2, options), { more: true });
+  assert.equal(downloads, 5, "the default client still has its own cache, without the injected image");
   assert.equal(clients, 1, "injected stores never replace or create the default client");
+  assert.equal(tokens.length, 14, "six fixture writes and eight worker steps each acquire the lease once");
   assert.equal(new Set(tokens).size, tokens.length, "every operation acquires a fresh lease token");
 });

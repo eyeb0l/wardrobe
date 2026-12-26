@@ -34,7 +34,9 @@ for (const action of ["retry", "reject"]) test(`failed ${action} save leaves rev
   assert.equal(h.requests.length, calls);
   await h.action(job, job.outfits[0], action, {});
   const next = await h.settled(job.id);
-  assert.equal(next.outfits[0].status, action === "retry" ? "review" : "rejected");
+  const { status, attempts } = next.outfits[0];
+  assert.deepEqual({ status, attempts, newRequests: h.requests.length - calls },
+    action === "retry" ? { status: "review", attempts: 2, newRequests: 1 } : { status: "rejected", attempts: 1, newRequests: 0 });
 });
 
 test("failed planning retry save remains explicitly retryable without restart", async (t) => {

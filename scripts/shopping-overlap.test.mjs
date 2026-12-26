@@ -62,8 +62,11 @@ test("ordered labels carry the exact prepared candidate and each original owned 
   const h = await harness(t, 2);
   await h.run();
   const request = h.requests[0], content = request.body.input[0].content;
-  assert.deepEqual(content.slice(1).filter(part => part.type === "input_text").map(part => part.text), ["Visual evidence CANDIDATE:", "Visual evidence OWNED 1:", "Visual evidence OWNED 2:"]);
-  assert.deepEqual(content.filter(part => part.type === "input_image").map(part => part.image_url), await Promise.all([h.options.candidate, ...h.originalBytes].map(async bytes => (await prepareDecisionBytes(bytes)).image_url)));
+  const [candidate, first, second] = await Promise.all([h.options.candidate, ...h.originalBytes].map(async bytes => (await prepareDecisionBytes(bytes)).image_url));
+  assert.equal(content[0].type, "input_text");
+  assert.deepEqual(content.slice(1).map(part => part.type === "input_text" ? part.text : part.image_url), [
+    "Visual evidence CANDIDATE:", candidate, "Visual evidence OWNED 1:", first, "Visual evidence OWNED 2:", second,
+  ]);
   assert.equal(request.url, "https://api.openai.com/v1/decisions");
   assert.equal(request.init.headers.Authorization, "Bearer overlap-test-key");
   assert.doesNotMatch(JSON.stringify(request.body), /overlap-test-key|shopping-overlap-axes-|owned-1\.png/);
@@ -165,5 +168,13 @@ test("external cancellation propagates before dispatch and during ignored fetch 
 
 test("deadline remains bounded when the provider ignores abort", async t => {
   const h = await harness(t);
-  assert.deepEqual(await h.run({ timeoutMs: 5, fetch: async () => new Promise(() => {}) }), { state: "unavailable", matches: [] });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const dispatched = Promise.withResolvers();
+  const pending = h.run({ timeoutMs: 5_000, fetch: (_, init) => { dispatched.resolve(init.signal); return new Promise(() => {}); } });
+  const signal = await Promise.race([dispatched.promise, pending.then(() => assert.fail("The request was never dispatched"))]);
+  t.mock.timers.tick(4_999);
+  assert.equal(signal.aborted, false);
+  t.mock.timers.tick(1);
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(await pending, { state: "unavailable", matches: [] });
 });

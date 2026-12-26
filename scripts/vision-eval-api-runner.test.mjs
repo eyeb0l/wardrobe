@@ -78,17 +78,27 @@ test('timeouts preserve full reservation, allow other cases, and prohibit automa
   const transport = mocks(async () => { creates++; if (creates === 1) throw new Error('sensitive error'); return completed(); });
   const result = await runEvaluation({ ...options, run: true, transport });
   assert.equal(result.stopped, null); assert.equal(creates, 2);
-  assert.equal(result.exactUsageUsd, 0.000327); assert.ok(result.reservedUnreconciledUsd > 0);
-  assert.ok(Math.abs(result.committedUsd - result.exactUsageUsd - result.reservedUnreconciledUsd) < 1e-12);
-  assert.ok(result.committedUsd < 10);
+  assert.equal(result.exactUsageUsd, 0.000327);
+  assert.equal(result.reservedUnreconciledUsd, 0.0015265); // input bound 1306*.25 + output cap 1000*1.2, per million.
+  assert.equal(result.committedUsd, 0.0018535);
   await runEvaluation({ ...options, run: true, transport });
   assert.equal(creates, 2);
   assert.ok(!(await readFile(path.join(options.ledgerDir, 'ledger.json'), 'utf8')).includes('sensitive error'));
 });
 test('HTTP error or missing usage stays reserved; no retry or zero-cost assumption', async t => {
-  const options = await setup(t);
-  const result = await runEvaluation({ ...options, run: true, transport: mocks(async () => ({ httpStatus: 500, body: { error: { message: 'failed' } } })) });
-  assert.equal(result.stopped, null); assert.equal(result.uncertain, 1); assert.ok(result.committedUsd > 0);
+  for (const [response, failure] of [
+    [{ httpStatus: 500, body: { error: { message: 'failed' } } }, 'http_error'],
+    [completed({ usage: undefined }), 'missing_or_invalid_usage'],
+  ]) {
+    const options = await setup(t); let creates = 0;
+    const transport = mocks(async () => { creates++; return response; });
+    const result = await runEvaluation({ ...options, run: true, transport });
+    assert.equal(result.stopped, null); assert.equal(result.uncertain, 1); assert.equal(result.committedUsd, 0.0015265);
+    const ledger = JSON.parse(await readFile(path.join(options.ledgerDir, 'ledger.json')));
+    assert.equal(Object.values(ledger.attempts)[0].failure, failure);
+    await runEvaluation({ ...options, run: true, transport });
+    assert.equal(creates, 1);
+  }
 });
 test('incomplete valid responses are retained and charged', async t => {
   const options = await setup(t);
@@ -101,14 +111,15 @@ test('counter rejection sends no generation', async t => {
   assert.equal(creates, 0);
 });
 test('matched block is refused whole when prior charges plus reservations exceed $10', async t => {
-  const options = await setup(t); let creates = 0;
+  // Either call alone would fit in the remaining $0.027; the pair does not.
+  const options = { ...await setup(t), configNames: ['luna-medium', 'sol-low'] }; let creates = 0;
   await runEvaluation(options);
   const ledgerPath = path.join(options.ledgerDir, 'ledger.json');
   const ledger = JSON.parse(await readFile(ledgerPath));
-  ledger.attempts.previous = { status: 'completed', reservedNanoUsd: 9999999000, chargedNanoUsd: 9999999000 };
+  ledger.attempts.previous = { status: 'completed', reservedNanoUsd: 9973000000, chargedNanoUsd: 9973000000 };
   await writeFile(ledgerPath, JSON.stringify(ledger));
-  const result = await runEvaluation({ ...options, run: true, transport: mocks(async () => { creates++; }) });
-  assert.equal(result.stopped, 'budget_before_matched_block'); assert.equal(creates, 0); assert.equal(result.committedUsd, 9.999999);
+  const result = await runEvaluation({ ...options, run: true, transport: mocks(async () => { creates++; return completed(); }) });
+  assert.equal(creates, 0); assert.equal(result.stopped, 'budget_before_matched_block'); assert.equal(result.committedUsd, 9.973); assert.equal(result.pendingCalls, 2);
 });
 test('unreconciled usage bounds remain included when admitting the next block', async t => {
   const options = await setup(t); await runEvaluation(options);
@@ -316,8 +327,11 @@ test('crash recovery can release explicitly never-sent reservations without repl
   assert.equal(creates, 1); assert.equal(result.completed, 1); assert.equal(result.uncertain, 0);
 });
 test('invalid concurrency is rejected before ledger initialization or network access', async t => {
-  const options = await setup(t);
-  for (const concurrency of [0, 6, 1.5, NaN]) await assert.rejects(runEvaluation({ ...options, concurrency, run: true, transport: mocks(() => assert.fail('invalid concurrency')) }), /Concurrency must be 1..5/);
+  const options = await setup(t); let calls = 0;
+  const record = async () => { calls++; return completed(); };
+  for (const concurrency of [0, 6, 1.5, NaN]) await assert.rejects(runEvaluation({ ...options, concurrency, run: true, transport: mocks(record, record) }), /Concurrency must be 1..5/);
+  assert.equal(calls, 0);
+  await assert.rejects(stat(options.ledgerDir), { code: 'ENOENT' });
 });
 
 test('two matched blocks launch four bounded calls only after all are reserved and unique counts settle', async t => {
@@ -388,8 +402,11 @@ test('identical payloads across repeated matched blocks are counted only once pe
 });
 
 test('invalid blocks-per-batch values fail before touching ledger or network', async t => {
-  const options = await setup(t);
-  for (const blocksPerBatch of [0, 4, 1.5, NaN]) await assert.rejects(runEvaluation({ ...options, blocksPerBatch, run: true, transport: mocks(() => assert.fail('invalid batch size')) }), /Blocks per batch must be 1..3/);
+  const options = await setup(t); let calls = 0;
+  const record = async () => { calls++; return completed(); };
+  for (const blocksPerBatch of [0, 4, 1.5, NaN]) await assert.rejects(runEvaluation({ ...options, blocksPerBatch, run: true, transport: mocks(record, record) }), /Blocks per batch must be 1..3/);
+  assert.equal(calls, 0);
+  await assert.rejects(stat(options.ledgerDir), { code: 'ENOENT' });
 });
 
 test('replacing a hashed input image after calibration fails screening before freezing schedule or dispatching calls', async t => {

@@ -148,7 +148,8 @@ test('local variants reuse the content hash until the file is replaced in place 
   const replacement=path.join(root,'next.png'); await fs.writeFile(replacement,await image('#669933'));
   const current=await fs.stat(file); await fs.utimes(replacement,current.atime,current.mtime); await fs.rename(replacement,file);
   const renamed=await request(edited.etag); assert.equal(renamed.status,200); assert.notEqual(renamed.etag,edited.etag);
-  assert.equal((await sharp(renamed.bytes).stats()).dominant.g>(await sharp(renamed.bytes).stats()).dominant.r,true,'served bytes come from the replacement');
+  const {r,g,b}=(await sharp(renamed.bytes).stats()).dominant;
+  assert.ok(g>r&&r>b,'served bytes come from the replacement, not either earlier image');
 });
 
 test('responsive URLs preserve version queries and never optimize uploads, SVGs, or external URLs',()=>{
@@ -156,7 +157,9 @@ test('responsive URLs preserve version queries and never optimize uploads, SVGs,
   assert.equal(displayImageSource(src,320),src+'&format=webp&w=320');
   assert.equal(displayImageSource('/api/import/library/photo.png',320,'abc123'),'/api/import/library/photo.png?format=webp&w=320&v=abc123');
   assert.equal(displayImageSource('/api/import/library/photo.png',320,''),'/api/import/library/photo.png?format=webp&w=320');
-  for(const src of ['data:image/png;base64,abc','blob:abc','https://external.test/a.png','/api/import/assets/a/placeholder.svg','/api/secret.json'])assert.equal(displayImageSource(src),null);
+  const asset='/api/import/assets/00000000-0000-4000-8000-000000000001/placeholder';
+  assert.equal(displayImageSource(`${asset}.png`,320),`${asset}.png?format=webp&w=320`);
+  for(const src of ['data:image/png;base64,abc','blob:abc','https://external.test/a.png',`${asset}.svg`,'/api/secret.json'])assert.equal(displayImageSource(src),null);
 });
 
 test('private original responses revalidate without Blob reads and never return stale replacements/deletions',async t=>{

@@ -1,19 +1,19 @@
 import { test as base, expect } from '@playwright/test';
-import { writeFile } from 'node:fs/promises';
+import { healthOf, writeHealth } from './browser-health.mjs';
 import { wardrobeSeed } from './wardrobe-fixtures.mjs';
 
 const { initial, saved } = wardrobeSeed();
 const test=base.extend({
   wardrobe:async({page,context},use,info)=>{
     const state={items:structuredClone(initial),outfits:structuredClone(saved),updates:[],failWrite:false,failRead:false,plans:[],plansRevision:"initial",failCollection:false,garmentWears:[],wearPosts:[],removed:[],loseResponse:false};
-    const health={errors:[],failedRequests:[],httpErrors:[]};
     const statusPaths=['/api/import/wardrobe','/api/import/wardrobe/availability','/api/outfits','/api/outfits/garment-wears'];
     const expectedPath=url=>statusPaths.includes(new URL(url).pathname.replace(/\/garment-wears\/[^/]+\/remove$/, '/garment-wears').replace(/^\/api\/import\/wardrobe\/[^/]+$/, '/api/import/wardrobe'));
-    page.on('pageerror',e=>health.errors.push(e.message));
-    page.on('console',m=>{if(m.type()==='error'&&!(/409 \(Conflict\)|503 \(Service Unavailable\)/.test(m.text())&&expectedPath(m.location().url||'http://test')))health.errors.push(m.text());});
-    page.on('requestfailed',r=>{if(!r.failure()?.errorText.includes('ERR_ABORTED'))health.failedRequests.push(r.url());});
-    page.on('response',r=>{if(r.status()>=400&&!([409,503].includes(r.status())&&expectedPath(r.url())))health.httpErrors.push(r.url());});
-    await page.clock.setFixedTime(new Date('2026-10-23T12:00:00Z'));
+    const health=healthOf(page,{
+      allowConsole:m=>/409 \(Conflict\)|503 \(Service Unavailable\)/.test(m.text())&&expectedPath(m.location().url||'http://test'),
+      allowHttp:r=>[409,503].includes(r.status())&&expectedPath(r.url()),
+    });
+    // 23:30 on 23 October in London; an hour later the UTC date has not changed.
+    await page.clock.setFixedTime(new Date('2026-10-23T22:30:00Z'));
     await context.setExtraHTTPHeaders({'Accept-Language':'en-GB'});
     await context.addInitScript(()=>localStorage.setItem('wardrobe:welcome:v1','complete'));
     await context.route('**/api/**',async route=>{
@@ -59,13 +59,12 @@ const test=base.extend({
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     expect(await page.locator('dialog[open]').evaluateAll(nodes=>nodes.every(n=>n.scrollWidth<=n.clientWidth+1))).toBe(true);
-    await writeFile(info.outputPath('browser-health.json'),JSON.stringify(health,null,2));
-    expect(health).toEqual({errors:[],failedRequests:[],httpErrors:[]});
+    await writeHealth(info,health);
   },
 });
 
 
-test.use({locale:'en-GB'});
+test.use({locale:'en-GB',timezoneId:'Europe/London'});
 const viewer=page=>page.getByRole('dialog',{name:'Selected wardrobe item'});
 const history=page=>viewer(page).getByRole('region',{name:'Wear history and ready looks'});
 const controls=page=>viewer(page).getByRole('region',{name:'Log garment wear'});
@@ -152,7 +151,10 @@ test('outfit and direct logs count once per garment per day and direct Undo pres
   await page.getByRole('button',{name:'Done selecting',exact:true}).click();await openNavy(page);
   await expect(history(page).getByText('2 days logged · Last worn 23 Oct 2026',{exact:true})).toBeVisible();
   await controls(page).getByText('Log another date or edit Wardrobe entries',{exact:true}).click();
-  await controls(page).getByRole('button',{name:'Remove Wardrobe entry on 23 Oct 2026 for 2 pieces',exact:true}).click();
+  const removeEntry=controls(page).getByRole('button',{name:'Remove Wardrobe entry on 23 Oct 2026 for 2 pieces',exact:true});
+  await removeEntry.click();
+  await expect(removeEntry).toHaveCount(0);
+  expect(wardrobe.garmentWears).toEqual([]);
   await expect(history(page).getByText('2 days logged · Last worn 23 Oct 2026',{exact:true})).toBeVisible();
   await expect(controls(page).getByRole('button',{name:'Worn today',exact:true})).toBeDisabled();
   await viewer(page).getByRole('button',{name:'Close',exact:true}).click();
@@ -173,7 +175,10 @@ test('failed logging and Undo recover, retry the same entry safely, and recover 
   await controls(page).getByRole('button',{name:'Refresh wear history',exact:true}).click();
   await controls(page).getByRole('button',{name:'Wore this today',exact:true}).click();
   await expect(controls(page).getByRole('button',{name:'Undo',exact:true})).toBeVisible();
-  expect(wardrobe.wearPosts[0].requestId).toBe(wardrobe.wearPosts[1].requestId);
+  const [first,retry]=wardrobe.wearPosts;
+  expect(first.requestId).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i);
+  expect(first.timezoneOffset).toBe(-60);
+  expect(retry).toEqual(first);
   wardrobe.failWrite=true;
   await controls(page).getByRole('button',{name:'Undo',exact:true}).click();
   await expect(controls(page).getByRole('alert')).toContainText('Could not save wear');
@@ -211,7 +216,7 @@ test('unsaved garment edits and stale history block logging; dates reject future
   wardrobe.garmentWears.push({id:crypto.randomUUID(),date:'2026-10-23',garmentIds:['navy'],createdAt:'2026-10-23T12:00:00Z'});
   await controls(page).getByRole('button',{name:'Refresh wear history',exact:true}).click();
   await expect(controls(page).getByRole('button',{name:'Worn today',exact:true})).toBeDisabled();
-  await page.clock.setFixedTime(new Date('2026-10-24T12:00:00Z'));
+  await page.clock.setFixedTime(new Date('2026-10-23T23:30:00Z'));
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
   await expect(controls(page).getByRole('button',{name:'Wore this today',exact:true})).toBeEnabled();
   await expect(controls(page).getByLabel('Date worn',{exact:true})).toHaveAttribute('max','2026-10-24');

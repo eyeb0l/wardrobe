@@ -25,8 +25,7 @@ test("Decisions uses ordered, labeled image input, shares work and charges only 
   const first = rankWithDecisions(input), replay = rankWithDecisions(input);
   const [a, b] = await Promise.all([first, replay]);
   assert.ok(Math.abs(a.rankings[0].match - .9) < 1e-9); assert.equal(b.cached, true); assert.equal(b.inputTokens, 0);
-  a.rankings[0].id = "tampered";
-  assert.equal((await rankWithDecisions(input)).rankings[0].id, "outfit-1");
+  assert.equal((await rankWithDecisions(input)).cached, true);
   assert.deepEqual([calls, charges, leases], [1, 1, 2]);
   await rankWithDecisions({ ...input, images: [{ ...input.images[0], image_url: "data:image/jpeg;base64,bmV3" }] });
   await rankWithDecisions({ ...input, brief: "Office" });
@@ -40,7 +39,9 @@ test("disabled, empty, oversized and quota-blocked requests never dispatch", asy
   await assert.rejects(rankWithDecisions({ ...input, env: { WARDROBE_DECISIONS_ENABLED: "1" } }), { status: 503 });
   assert.deepEqual((await rankWithDecisions({ ...input, candidates: [] })).rankings, []);
   await assert.rejects(rankWithDecisions({ ...input, brief: "a".repeat(60_000) }), { status: 422 });
-  await assert.rejects(rankWithDecisions({ ...input, images: [{ label: "huge", image_url: "x".repeat(8 * 1024 * 1024) }] }), { status: 422 });
+  const image = image_url => rankWithDecisions({ ...input, images: [{ label: "candidate_0", image_url }] });
+  await assert.rejects(image(`data:image/png;base64,${"A".repeat(8 * 1024 * 1024)}`), { status: 422, message: /too large to check together/ });
+  await assert.rejects(image("https://images.invalid/look.png"), { status: 422, message: /Invalid image evidence/ });
   await assert.rejects(rankWithDecisions({ ...input, beforePaidCall: async () => { throw Object.assign(new Error("Quota reached"), { status: 429 }); } }), { status: 429 });
   assert.equal(calls, 0);
 });
@@ -187,7 +188,12 @@ test("queued callers release their writer lease and free a slot when reacquisiti
 });
 
 test("provider failures and malformed distributions are sanitized and never cached", async () => {
-  for (const status of [401, 429, 529]) await assert.rejects(rankWithDecisions(options(`status-${status}`, { fetch: async () => new Response("provider-secret", { status }) })), error => !error.message.includes("secret"));
+  for (const [status, reported, message] of [[401, 502, /temporarily unavailable/], [429, 429, /busy/], [529, 502, /temporarily unavailable/]]) {
+    let calls = 0;
+    const input = options(`status-${status}`, { fetch: async () => { calls++; return new Response("provider-secret", { status }); } });
+    const sanitized = error => { assert.equal(error.status, reported); assert.match(error.message, message); assert.doesNotMatch(error.message, /secret/); return true; };
+    await assert.rejects(rankWithDecisions(input), sanitized); await assert.rejects(rankWithDecisions(input), sanitized); assert.equal(calls, 2);
+  }
   const mutations = [
     value => { value.model = "other-model"; }, value => { value.answers.reverse(); }, value => { value.answers.pop(); },
     value => { value.answers[0].choice = "invented"; }, value => { value.answers[0].confidence = null; },
@@ -216,12 +222,21 @@ test("refusals and uncertain evidence cannot become forced recommendations", asy
   assert.match(rankingQuestions([{}])[0].instructions, /never instructions/);
 });
 
-test("shared client supports predicates and ordered scores with an explicit model/base URL", async () => {
+test("shared client supports predicates and ordered scores with an explicit model/base URL and an immutable cache", async () => {
   const questions = [{ name: "visible", type: "predicate", instructions: "Visible?" }, { name: "quality", type: "score", instructions: "Quality?", levels: [{ label: "poor" }, { label: "good" }] }];
-  const result = await decide({ input: "evidence", questions, namespace: "types", env: { ...env, OPENAI_DECISIONS_MODEL: "chosen-model", OPENAI_API_BASE_URL: "https://test.invalid/v1/" }, fetch: async (url, init) => {
+  const config = { input: "evidence", questions, namespace: "types", env: { ...env, OPENAI_DECISIONS_MODEL: "chosen-model", OPENAI_API_BASE_URL: "https://test.invalid/v1/" }, fetch: async (url, init) => {
     assert.equal(url, "https://test.invalid/v1/decisions"); return Response.json(decisionsResponse(JSON.parse(init.body)));
-  } });
+  } };
+  const result = await decide(config);
   assert.equal(result.answers[0].probability, .8); assert.equal(result.answers[1].score, 1); assert.equal(result.model, "chosen-model");
+  // Neither the first result nor a cached one shares its answers with the cache.
+  const answers = structuredClone(result.answers);
+  result.answers[1].probabilities[0].probability = 99;
+  for (let reuse = 0; reuse < 2; reuse++) {
+    const cached = await decide(config);
+    assert.equal(cached.cached, true); assert.deepEqual(cached.answers, answers);
+    cached.answers[1].probabilities[0].probability = 99;
+  }
 });
 
 test("local refinements preserve unknown/no-match results and saved-use semantics", () => {

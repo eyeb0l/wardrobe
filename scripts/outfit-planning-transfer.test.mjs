@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
@@ -30,6 +31,11 @@ async function planningHarness(t, duringPlanning = () => {}) {
 
 const isImportedCutout = (file, api = path) => api.basename(api.dirname(String(file))) === "imported";
 
+// Digests keep a mismatch readable; diffing whole image buffers takes minutes.
+const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const sentSheets = (h) => h.calls[0].input[0].content.filter((item) => item.type === "input_image").map((item) => digest(Buffer.from(item.image_url.split(",")[1], "base64")));
+const expectedSheets = async (h, items) => (await outfitContactSheets(items.map((item) => ({ ...item, file: path.join(h.dataDir, "imported", `${item.id}.png`) })))).map(digest);
+
 test("planning reads each cutout once for contact sheets and rechecks only selected inputs before commitment", async (t) => {
   assert.equal(isImportedCutout("C:\\Users\\alice\\custom-data\\imported\\top-1.png", path.win32), true);
   assert.equal(isImportedCutout("C:\\Users\\alice\\custom-data\\outfit-images\\original-1.png", path.win32), false);
@@ -48,9 +54,7 @@ test("planning reads each cutout once for contact sheets and rechecks only selec
   assert.equal(reads.length, eligible.length + selected.size);
   assert.equal(reads.reduce((sum, read) => sum + read.bytes, 0), eligible.reduce((sum, item) => sum + h.bytesById.get(item.id).length * (selected.has(item.id) ? 2 : 1), 0));
   for (const item of eligible) assert.equal(reads.filter((read) => read.file === `${item.id}.png`).length, selected.has(item.id) ? 2 : 1, item.id);
-  const expectedSheets = await outfitContactSheets(eligible.map((item) => ({ ...item, file: path.join(h.dataDir, "imported", `${item.id}.png`) })));
-  const sentSheets = h.calls[0].input[0].content.filter((item) => item.type === "input_image").map((item) => Buffer.from(item.image_url.split(",")[1], "base64"));
-  assert.deepEqual(sentSheets, expectedSheets, "the same original images and contact sheet encoding reach the provider");
+  assert.deepEqual(sentSheets(h), await expectedSheets(h, eligible), "the same original images and contact sheet encoding reach the provider");
   const state = await h.request("GET", `${API}/jobs/${h.job.id}`);
   assert.equal(state.outfits[0].status, "planned");
 });
@@ -72,8 +76,8 @@ for (const mutation of ["replacement", "corrupt", "deleted", "hidden", "category
   });
   assert.equal(await h.run(), false);
   const state = await h.request("GET", `${API}/jobs/${h.job.id}`);
-  assert.equal(state.status, "failed");
-  assert.equal(state.outfits.length, 0);
+  assert.deepEqual([state.status, state.outfits.length], ["failed", 0]);
+  assert.match(state.error, mutation === "category" ? /exactly one top and bottom/ : /missing or its local image is unavailable/);
   assert.equal(h.calls.length, 1, "only the mocked planning request ran");
 });
 
@@ -82,6 +86,9 @@ test("planning excludes corrupt unused cutouts from both visual sheets and permi
   await fs.writeFile(path.join(h.dataDir, "imported", "top-6.png"), "invalid png");
   assert.equal(await h.run(), true);
   const ids = h.calls[0].text.format.schema.properties.outfits.items.properties.garmentIds.items.enum;
-  assert.ok(!ids.includes("top-6"));
-  assert.equal(ids.length, 12);
+  const valid = h.items.filter((item) => item.part !== "dresses" && item.id !== "top-6");
+  assert.deepEqual(ids, valid.map((item) => item.id));
+  const sheets = sentSheets(h);
+  assert.equal(sheets.length, 1, "twelve remaining garments fill exactly one sheet");
+  assert.deepEqual(sheets, await expectedSheets(h, valid));
 });

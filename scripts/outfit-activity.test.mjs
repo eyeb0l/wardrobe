@@ -63,7 +63,9 @@ test('stored activity is validated without rejecting legacy outfits or erasing d
   const file = path.join(h.dataDir, 'outfits.json');
   const original = JSON.parse(await readFile(file, 'utf8'));
   assert.doesNotThrow(() => validateManifest(original));
-  for (const changes of [{ favourite: 'yes' }, { wearHistory: {} }, { wearHistory: [{ id: 'bad', date: '2026-01-01' }] }]) {
+  // Valid apart from its ID, so only the ID check can refuse it.
+  const badId = { id: 'bad', date: '2026-01-01', createdAt: '2026-01-01T09:00:00.000Z', garmentIds: ['top-1'] };
+  for (const changes of [{ favourite: 'yes' }, { wearHistory: {} }, { wearHistory: [badId] }]) {
     const broken = structuredClone(original);
     Object.assign(broken.outfits[0], changes);
     await writeFile(file, JSON.stringify(broken));
@@ -80,13 +82,20 @@ test('wears retain their garment snapshot after wardrobe deletion and support co
   await h.restart();
   const current = (await h.request('GET', API)).outfits[0];
   assert.deepEqual(current.wearHistory, saved.wearHistory);
+  assert.deepEqual(current.wearHistory[0].garmentIds, ['top-1', 'bottom-1']);
   await h.request('POST', `${base}/wears/${saved.wearHistory[0].id}/remove`, {});
   const corrected = await h.request('POST', `${base}/wears`, { date: '2026-01-02', garmentIds: ['bottom-1'] });
   assert.deepEqual(wearSummary(corrected), { count: 1, lastWorn: '2026-01-02' });
+  assert.deepEqual(corrected.wearHistory[0].garmentIds, ['bottom-1']);
 });
 
-test('calendar dates validate leap days and use local calendar fields', () => {
+test('calendar dates validate leap days and use local calendar fields', t => {
   assert.ok(validWearDate('2024-02-29'));
   assert.equal(validWearDate('2025-02-29'), false);
   assert.equal(localDate(new Date(2026, 9, 22, 23, 59)), '2026-10-22');
+  // Evening in New York is already the next day in UTC, whatever zone the runner uses.
+  const zone = process.env.TZ;
+  t.after(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; });
+  process.env.TZ = 'America/New_York';
+  assert.equal(localDate(new Date('2026-10-23T03:59:00Z')), '2026-10-22');
 });
