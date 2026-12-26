@@ -119,11 +119,17 @@ async function harness(t, { env = {}, timeoutMs, response, imageResponse, before
     return result;
   }
   const body = (overrides = {}) => ({ image: `data:image/jpeg;base64,${candidate.toString("base64")}`, modelReferenceId: "default", notes: "An everyday top", wardrobeItems: items, ...overrides });
+  // The promises track the first request, so disconnect tests never guess how long the server takes.
   async function serve() {
-    const server = createServer((req, res) => { void withStorage(storage, () => handler(req, res, () => { res.statusCode = 404; res.end(); })); });
+    const entered = Promise.withResolvers(), closed = Promise.withResolvers(), settled = Promise.withResolvers();
+    const server = createServer((req, res) => {
+      res.once("close", closed.resolve);
+      void withStorage(storage, () => handler(req, res, () => { res.statusCode = 404; res.end(); })).finally(settled.resolve);
+      entered.resolve();
+    });
     await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
     t.after(() => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }));
-    return `http://127.0.0.1:${server.address().port}`;
+    return { origin: `http://127.0.0.1:${server.address().port}`, entered: entered.promise, closed: closed.promise, settled: settled.promise };
   }
   return { root, dataDir, identity, numberedIdentity, items, candidate, settings, requests, imageRequests, contextRequests, decisionRequests, imageReads, request, body,
     serve,
@@ -284,22 +290,22 @@ test("a selected reference with a readable header but corrupt pixels is rejected
   assert.equal(h.requests.length, 0);
 });
 
-test("disconnect during cutout preparation stops the next read and releases the Shopping slot", async (t) => {
+test("disconnect during cutout preparation stops the next read and releases the Shopping slot", { timeout: 30_000 }, async (t) => {
   const h = await harness(t);
   const { promise: started, resolve: entered } = Promise.withResolvers();
   const { promise: held, resolve: release } = Promise.withResolvers();
   // Six cutout reads run at once; hold them all so none can start a later read.
   let inFlight = 0;
   h.setImageReadHook(async (file) => { if (file.includes(`${path.sep}imported${path.sep}`)) { if (++inFlight === 6) entered(); await held; } });
-  const origin = await h.serve();
+  const { origin, closed, settled } = await h.serve();
   const controller = new AbortController();
   const response = fetch(`${origin}${API}/analyze`, { method: "POST", headers: { "Content-Type": "application/json", Origin: origin }, body: JSON.stringify(h.body()), signal: controller.signal });
   await started;
   controller.abort();
   await assert.rejects(response, { name: "AbortError" });
-  await delay(10);
+  await closed;
   release();
-  await delay(20);
+  await settled;
   assert.equal(h.requests.length, 0);
   assert.deepEqual(h.imageReads.map((entry) => path.basename(entry.file)).sort(), ["identity.png", ...[1, 2, 3, 4, 5, 6].map((number) => `top-${number}.png`)].sort());
   h.setImageReadHook(undefined);
@@ -515,9 +521,9 @@ test("shutdown cancels pending requests and config replacement supports the prev
   assert.equal(h.requests.length, 2);
 });
 
-test("a real HTTP client disconnect aborts the provider and releases the next check", async (t) => {
+test("a real HTTP client disconnect aborts the provider and releases the next check", { timeout: 30_000 }, async (t) => {
   const h = await harness(t);
-  const origin = await h.serve();
+  const { origin, settled } = await h.serve();
   const { promise: start, resolve: started } = Promise.withResolvers();
   const { promise: cancel, resolve: cancelled } = Promise.withResolvers();
   h.setResponse((request, options) => {
@@ -532,22 +538,23 @@ test("a real HTTP client disconnect aborts the provider and releases the next ch
   await assert.rejects(response, { name: "AbortError" });
   await cancel;
   assert.equal(h.requests[0].options.signal.aborted, true);
-  // A fulfilled abort listener precedes the middleware's final cleanup microtask.
-  await delay(5);
+  await settled;
   h.setResponse(undefined);
   await h.analyze();
   assert.equal(h.requests.length, 2);
 });
 
-test("disconnecting while uploading does not call the provider or strand the pending slot", async (t) => {
+test("disconnecting while uploading does not call the provider or strand the pending slot", { timeout: 30_000 }, async (t) => {
   const h = await harness(t);
-  const origin = await h.serve();
+  const { origin, entered, settled } = await h.serve();
   const client = httpRequest(`${origin}${API}/analyze`, { method: "POST", headers: { "Content-Type": "application/json" } });
-  client.on("error", () => {});
+  const failed = new Promise((_, reject) => client.on("error", reject));
   client.write('{"notes":"unfinished upload');
-  await delay(10);
+  await Promise.race([entered, failed]);
+  failed.catch(() => {});
+  await h.analyze({}, 409); // the unfinished upload holds the slot
   client.destroy();
-  await delay(10);
+  await settled;
   assert.equal(h.requests.length, 0);
   await h.analyze();
   assert.equal(h.requests.length, 1);
@@ -611,7 +618,7 @@ test("gaps allow no recommendation but reject invented pairings, duplicate sugge
     [{ ...suggestion, styleNotes: "Wear with ITEM 999." }],
     [{ ...suggestion, reason: "" }],
     [suggestion, suggestion],
-    [suggestion, suggestion, suggestion, suggestion],
+    Array.from({ length: 4 }, (_, index) => ({ ...suggestion, name: `Suggestion ${index + 1}` })),
   ]) await run(gaps({ suggestions }), 502);
   h.setResponse(() => Response.json({ output_text: "not JSON" }));
   await h.request("POST", `${API}/gaps`, { wardrobeItems: h.items }, 502);
@@ -826,12 +833,16 @@ for (const selected of [["skip", .74], ["good-addition", .95, .6], ["refusal"], 
   });
 }
 
-for (const mode of ["http-error", "malformed", "timeout", "quota"]) {
+// Paid calls run in this order: context, shortlist, comparison, verdict, explanation.
+for (const [mode, denied, dispatched = ["silhouette_1", "shopping_evidence"]] of [
+  ["http-error"], ["malformed"], ["timeout"], ["quota", 4, ["silhouette_1"]],
+  ["http-error after a comparison quota failure", 3, ["shopping_evidence"]],
+]) {
   test(`verdict ${mode} produces an explicit uncertain explanation without silently retaining an assistant verdict`, async t => {
     let reservations = 0;
     const verdictStarted = Promise.withResolvers();
     const h = await harness(t, { env: overlapEnv, response: shortlisted(["top-1"]), verdictTimeoutMs: mode === "timeout" ? 30 : 12_000,
-      beforePaidCall: () => { if (++reservations === 3 && mode === "quota") throw new Error("PRIVATE quota/path/key"); },
+      beforePaidCall: () => { if (++reservations === denied) throw new Error("PRIVATE quota/path/key"); },
       decisionResponse: async request => {
         if (request.questions[0].name !== "shopping_evidence") return decisionAnswers(request);
         verdictStarted.resolve();
@@ -846,7 +857,9 @@ for (const mode of ["http-error", "malformed", "timeout", "quota"]) {
     assert.equal(result.assessment.verdict, "unclear");
     assert.equal(result.shoppingDecision.state, "unavailable");
     assert.ok(!JSON.stringify(result).includes("PRIVATE"));
-    assert.equal(h.decisionRequests.length, mode === "quota" ? 1 : 2);
+    assert.deepEqual(h.decisionRequests.map(({ request }) => request.questions[0].name), dispatched);
+    assert.equal(result.visualOverlap.state, denied === 3 ? "unavailable" : "checked");
+    assert.equal(reservations, 5);
     assert.equal(h.requests.length, 2);
   });
 }
@@ -1066,10 +1079,15 @@ const tryOnBody = h => ({ image: `data:image/jpeg;base64,${h.candidate.toString(
 test("Try it on sends the person first with Flare defaults and returns one unsaved JPEG", async (t) => {
   const charges = [];
   const h = await harness(t, { beforePaidCall: kind => { charges.push(kind); } });
-  const before = await readdir(h.dataDir);
+  const saved = async () => ({ files: (await readdir(h.dataDir, { recursive: true })).sort(), library: await readFile(path.join(h.dataDir, "library.json"), "utf8") });
+  const before = await saved();
   const { imageDataUrl } = await h.request("POST", "/api/shopping/try-on", { ...tryOnBody(h), websiteSource: { type: "website", url: "https://shop.example/p/1", imageUrl: "https://shop.example/p/1.jpg", name: "Blue linen jacket" } });
   const [{ form, images }] = h.imageRequests;
-  assert.deepEqual(images.map(file => [file.name, file.type]), [["person.jpg", "image/jpeg"], ["item.jpg", "image/jpeg"]]);
+  const sent = await Promise.all(images.map(async file => {
+    const { width, height } = await sharp(file.bytes).metadata();
+    return [file.name, file.type, width, height];
+  }));
+  assert.deepEqual(sent, [["person.jpg", "image/jpeg", 80, 100], ["item.jpg", "image/jpeg", 120, 180]]);
   assert.deepEqual(["model", "quality", "complexity", "moderation", "size", "output_format", "n"].map(name => form.get(name)), ["gpt-image-2.6-flare", "medium", "low", "low", "1024x1536", "jpeg", "1"]);
   assert.equal(form.has("background"), false);
   assert.match(form.get("prompt"), /The listing names it: "Blue linen jacket"/);
@@ -1078,7 +1096,7 @@ test("Try it on sends the person first with Flare defaults and returns one unsav
   assert.equal(h.requests.length, 0, "a preview makes no assessment request");
   assert.match(imageDataUrl, /^data:image\/jpeg;base64,/);
   assert.equal((await sharp(Buffer.from(imageDataUrl.split(",")[1], "base64")).metadata()).format, "jpeg");
-  assert.deepEqual(await readdir(h.dataDir), before, "nothing is saved");
+  assert.deepEqual(await saved(), before, "nothing is saved");
 });
 
 test("Try it on model settings can be overridden, and complexity reaches only 2.6", async (t) => {

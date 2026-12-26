@@ -46,13 +46,11 @@ test("verdict uses exact labeled images, whitelisted metadata, dimension finding
   assert.ok(init.signal instanceof AbortSignal); assert.equal(body.model, "gpt-6-luna");
   const content = body.input[0].content;
   assert.equal(body.input[0].role, "user");
-  assert.deepEqual(content.filter(part => part.type === "input_text").slice(1).map(part => part.text), [
-    "Visual evidence CANDIDATE:", "Visual evidence PERSON REFERENCE:", "Visual evidence OWNED CONTACT SHEET 1:",
-  ]);
-  assert.deepEqual(content.filter(part => part.type === "input_image").map(part => part.image_url), [
-    "data:image/jpeg;base64," + h.options.candidate.toString("base64"),
-    "data:image/jpeg;base64," + h.options.referenceImage.toString("base64"),
-    "data:image/png;base64," + h.options.sheets[0].toString("base64"),
+  assert.equal(content[0].type, "input_text");
+  assert.deepEqual(content.slice(1).map(part => part.type === "input_text" ? part.text : part.image_url), [
+    "Visual evidence CANDIDATE:", "data:image/jpeg;base64," + h.options.candidate.toString("base64"),
+    "Visual evidence PERSON REFERENCE:", "data:image/jpeg;base64," + h.options.referenceImage.toString("base64"),
+    "Visual evidence OWNED CONTACT SHEET 1:", "data:image/png;base64," + h.options.sheets[0].toString("base64"),
   ]);
   const prompt = content[0].text;
   assert.ok(prompt.includes('"label":"ITEM 1","id":"skirt-1"'));
@@ -126,26 +124,41 @@ test("missing comparisons still provide full owned images without claiming no ov
   assert.equal(h.requests[0].body.input[0].content.filter(part => part.type === "input_image").length, 3);
 });
 
-test("provider errors, malformed answers, timeouts, disabled configuration and quota yield unavailable without fallback", async t => {
+test("provider errors, malformed answers, disabled configuration and quota yield unavailable without fallback", async t => {
   const scenarios = [
     { fetch: async () => new Response("private provider payload", { status: 429 }) },
     { fetch: async () => { throw new Error("private path /secret"); } },
     { fetch: async () => Response.json({ model: "unexpected", answers: [] }) },
-    { timeoutMs: 10, fetch: async () => new Promise(() => {}) },
     { env: { OPENAI_API_KEY: "unused-key" } },
     { beforePaidCall: async () => { throw Object.assign(new Error("Quota secret"), { status: 429 }); } },
   ];
   for (const [index, scenario] of scenarios.entries()) {
     await t.test(String(index), async st => {
       const h = await harness(st);
+      // A scenario's own fetch replaces the harness recorder, so count its calls directly.
+      const provider = scenario.fetch && st.mock.method(scenario, "fetch");
       assert.deepEqual(await h.run(scenario), { verdict: "unclear", state: "unavailable", evidence: "unavailable" });
       assert.equal(h.requests.length, 0);
+      if (provider) assert.equal(provider.mock.callCount(), 1);
     });
   }
   const h = await harness(t);
   assert.deepEqual(await h.run({ sheets: [] }), { verdict: "unclear", state: "unavailable", evidence: "unavailable" });
   assert.deepEqual(await h.run({ candidate: Buffer.alloc(0) }), { verdict: "unclear", state: "unavailable", evidence: "unavailable" });
   assert.equal(h.charges.length, 0);
+});
+
+test("deadline aborts a dispatched request the provider ignores", async t => {
+  const h = await harness(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const dispatched = Promise.withResolvers();
+  const pending = h.run({ timeoutMs: 5_000, fetch: (_, init) => { dispatched.resolve(init.signal); return new Promise(() => {}); } });
+  const signal = await Promise.race([dispatched.promise, pending.then(() => assert.fail("The request was never dispatched"))]);
+  t.mock.timers.tick(4_999);
+  assert.equal(signal.aborted, false);
+  t.mock.timers.tick(1);
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(await pending, { verdict: "unclear", state: "unavailable", evidence: "unavailable" });
 });
 
 test("cache reuses identical evidence and changes with images, notes, metadata or comparisons", async t => {
@@ -176,14 +189,15 @@ test("cancellation prevents dispatch and propagates during work without an assis
   assert.equal(before.requests.length, 0);
   const during = await harness(t);
   const { promise: dispatched, resolve: started } = Promise.withResolvers();
-  const pending = during.run({ fetch: async (_, init) => {
+  const { promise: finished, resolve: finish } = Promise.withResolvers();
+  const pending = during.run({ withDecisionLease: work => work().finally(finish), fetch: async (_, init) => {
     started();
     await new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true }));
   } });
   await dispatched;
   during.controller.abort(new Error("Shopping disconnected"));
   await assert.rejects(pending, /Shopping disconnected/);
-  await new Promise(resolve => setTimeout(resolve, 20));
+  await finished; // the usage record is written after the caller has already been cancelled
 });
 
 test("stale evidence fencing applies after provider completion and cache hits", async t => {
@@ -191,7 +205,11 @@ test("stale evidence fencing applies after provider completion and cache hits", 
   let checks = 0;
   await assert.rejects(h.run({ ensureActive: () => { if (++checks > 5) throw new Error("Inventory changed"); } }), /Inventory changed/);
   assert.equal(h.requests.length, 1);
-  await assert.rejects(h.run({ ensureActive: () => { throw new Error("Inventory changed"); } }), /Inventory changed/);
+  let cached = false;
+  await assert.rejects(h.run({
+    withDecisionLease: async work => { const result = await work(); cached = result.cached; return result; },
+    ensureActive: () => { if (cached) throw new Error("Inventory changed"); },
+  }), /Inventory changed/);
   assert.equal(h.requests.length, 1);
 });
 

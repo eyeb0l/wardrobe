@@ -10,6 +10,8 @@ const url = "https://shop.example/products/shirt";
 const ld = value => `<script type="application/ld+json">${JSON.stringify(value)}</script>`;
 const product = { "@type": "Product", name: "Blue & cream shirt", image: "/shirt.png", brand: { name: "Example" }, material: "Linen", color: "Blue", category: "Shirts", sku: "SKU-1", description: "<p>A linen shirt.</p>" };
 const png = await sharp({ create: { width: 80, height: 120, channels: 4, background: "#333333" } }).png().toBuffer();
+// The importer swallows failed image downloads, so record any connection attempt where the test can see it.
+const refuseConnection = (calls, options) => ({ ...options, request(target) { calls.push(`connected to ${target}`); throw new Error("Private addresses must not be fetched"); } });
 
 test("extracts JSON-LD graph product details, image objects and relative URLs", () => {
   const result = extractWebsiteProduct(ld({ "@graph": [{ "@type": "Organization", name: "Shop" }, { ...product, image: [{ "@type": "ImageObject", contentUrl: "//cdn.example/shirt.png" }] }] }), url);
@@ -115,7 +117,7 @@ test("import downloads a base-relative image and still rejects private-network b
     const imported = importWebsiteProduct(url, { fetchResource: async (value, options) => {
       if (options.kind === "page") return { url: value, bytes: Buffer.from(`<base href="${base}">` + ld({ ...product, image: "shirt.png" })) };
       calls.push(value);
-      if (value.startsWith("http://127.")) return fetchWebsiteResource(value, { ...options, request() { assert.fail("Private addresses must not be fetched"); } });
+      if (value.startsWith("http://127.")) return fetchWebsiteResource(value, refuseConnection(calls, options));
       return { url: value, bytes: png };
     } });
     if (base.startsWith("http://127.")) await assert.rejects(imported, /could not be downloaded or decoded/);
@@ -342,7 +344,7 @@ test("import tries later repeated social images after private, unavailable or co
       const result = await importWebsiteProduct(url, { fetchResource: async (value, options) => {
         if (options.kind === "page") return { url: value, bytes: Buffer.from(html) };
         calls.push(value);
-        if (value.startsWith("http://127.")) return fetchWebsiteResource(value, { ...options, request() { assert.fail("Private addresses must not be fetched"); } });
+        if (value.startsWith("http://127.")) return fetchWebsiteResource(value, refuseConnection(calls, options));
         if (value.endsWith("missing.png")) throw new Error("Unavailable");
         return { url: value, bytes: value.endsWith("corrupt.png") ? Buffer.from("invalid image") : png };
       } });
@@ -415,7 +417,7 @@ test("import falls back to social images after private, unavailable and undecoda
   const result = await importWebsiteProduct(url, { fetchResource: async (value, options) => {
     if (options.kind === "page") return { url: value, bytes: Buffer.from(html) };
     calls.push(value);
-    if (value.startsWith("http://127.")) return fetchWebsiteResource(value, { ...options, request() { assert.fail("Private addresses must not be fetched"); } });
+    if (value.startsWith("http://127.")) return fetchWebsiteResource(value, refuseConnection(calls, options));
     if (value.endsWith("missing.png") || value.endsWith("social.png")) throw new Error("Unavailable");
     return { url: value, bytes: value.endsWith("corrupt.png") ? Buffer.from("invalid image") : png };
   } });
@@ -461,8 +463,9 @@ test("rechecks redirect URLs, pins DNS lookup, sends no credentials and handles 
   for (const call of calls) {
     assert.equal(call.options.lookup, publicLookup);
     assert.equal(call.options.agent, false);
-    assert.equal(call.options.headers.Authorization, undefined);
-    assert.equal(call.options.headers.Cookie, undefined);
+    const headers = new Headers(call.options.headers);
+    assert.equal(headers.has("authorization"), false);
+    assert.equal(headers.has("cookie"), false);
   }
   const addresses = await new Promise((resolve, reject) => publicLookup("93.184.216.34", { all: true }, (error, values) => error ? reject(error) : resolve(values)));
   assert.deepEqual(addresses, [{ address: "93.184.216.34", family: 4 }]);
