@@ -42,7 +42,11 @@ function writeStored(value) {
   try {
     if (value) localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
     else localStorage.removeItem(STORAGE_KEY);
-  } catch { /* Private browsing can refuse storage; the forecast still shows this session. */ }
+    return true;
+  } catch {
+    /* Private browsing or full storage can refuse writes; the forecast still shows this session. */
+    return false;
+  }
 }
 
 async function json(url, signal) {
@@ -82,19 +86,29 @@ export function currentPosition() {
 // `days` are the device's [today, tomorrow] dates. Forecast dates follow the
 // location's time zone, so a missing day is reported rather than guessed.
 export function useWeather(days) {
-  const [state, setState] = useState(() => {
-    const stored = readStored();
-    return { location: stored?.location || null, forecast: stored?.forecast || null, loading: false, error: '' };
-  });
+  const initialStored = useRef(undefined);
+  if (initialStored.current === undefined) initialStored.current = readStored();
+  const [state, setState] = useState(() => ({
+    location: initialStored.current?.location || null,
+    forecast: initialStored.current?.forecast || null,
+    loading: false,
+    error: '',
+  }));
   const controller = useRef(null);
   const stateRef = useRef(state);
   stateRef.current = state;
+  // Track whether the current location was persisted to localStorage so a
+  // session-only selection (when setItem fails while getItem succeeds) is not
+  // overwritten or discarded as a cross-tab change.
+  const persistedRef = useRef(Boolean(initialStored.current?.location));
 
-  const syncFromStorage = useCallback(() => {
+  const syncFromStorage = useCallback((fromEvent = false) => {
     const stored = readStoredState();
     if (!stored.available) return stateRef.current.location;
     const current = stateRef.current;
+    if (!fromEvent && current.location && !persistedRef.current) return current.location;
     if (!stored.value) {
+      persistedRef.current = false;
       if (current.location || current.forecast || current.loading || current.error) {
         controller.current?.abort();
         const cleared = { location: null, forecast: null, loading: false, error: '' };
@@ -104,6 +118,7 @@ export function useWeather(days) {
       return null;
     }
     const { location, forecast } = stored.value;
+    persistedRef.current = true;
     const changedLocation = !sameLocation(location, current.location);
     const newerForecast = forecast && (!current.forecast || forecast.fetchedAt > current.forecast.fetchedAt);
     if (changedLocation || newerForecast) {
@@ -122,7 +137,7 @@ export function useWeather(days) {
 
   const load = useCallback(async (location, { force = false } = {}) => {
     if (!location) return;
-    if (!force) {
+    if (!force && persistedRef.current) {
       const stored = readStoredState();
       if (stored.available && !sameLocation(stored.value?.location, location)) {
         syncFromStorage();
@@ -139,20 +154,24 @@ export function useWeather(days) {
     try {
       const forecast = await fetchForecast(location, active.signal);
       if (active.signal.aborted) return;
-      const stored = readStoredState();
-      if (stored.available && !sameLocation(stored.value?.location, location)) {
-        syncFromStorage();
-        return;
+      if (persistedRef.current) {
+        const stored = readStoredState();
+        if (stored.available && !sameLocation(stored.value?.location, location)) {
+          syncFromStorage();
+          return;
+        }
       }
       if (!sameLocation(stateRef.current.location, location)) return;
-      writeStored({ location, forecast });
+      if (persistedRef.current) writeStored({ location, forecast });
       setState(value => sameLocation(value.location, location) ? { ...value, forecast, loading: false, error: '' } : value);
     } catch (error) {
       if (active.signal.aborted) return;
-      const stored = readStoredState();
-      if (stored.available && !sameLocation(stored.value?.location, location)) {
-        syncFromStorage();
-        return;
+      if (persistedRef.current) {
+        const stored = readStoredState();
+        if (stored.available && !sameLocation(stored.value?.location, location)) {
+          syncFromStorage();
+          return;
+        }
       }
       setState(value => sameLocation(value.location, location) ? { ...value, loading: false, error: error.message } : value);
     }
@@ -170,7 +189,7 @@ export function useWeather(days) {
     };
     const onStorage = event => {
       if (event.key !== null && event.key !== STORAGE_KEY) return;
-      const location = syncFromStorage();
+      const location = syncFromStorage(true);
       if (location) void load(location);
     };
     window.addEventListener('focus', refresh);
@@ -186,7 +205,8 @@ export function useWeather(days) {
 
   const setLocation = useCallback(location => {
     controller.current?.abort();
-    writeStored(location ? { location, forecast: null } : null);
+    const saved = writeStored(location ? { location, forecast: null } : null);
+    persistedRef.current = Boolean(location && saved);
     const next = { location, forecast: null, loading: false, error: '' };
     stateRef.current = next;
     setState(next);

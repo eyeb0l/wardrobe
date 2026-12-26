@@ -225,6 +225,26 @@ test('stopping weather in one tab prevents a second tab from re-fetching or rest
   await second.close();
 });
 
+test('session weather still works when localStorage.setItem throws while getItem succeeds', async ({ page, wardrobe }) => {
+  await page.evaluate(() => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'wardrobe:weather:v1') throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      return original.call(this, key, value);
+    };
+  });
+  await panel(page).getByRole('button', { name: 'Add location' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add weather' });
+  await dialog.getByRole('searchbox', { name: 'Or search for a place' }).fill('London');
+  await dialog.getByRole('button', { name: 'Search', exact: true }).click();
+  await dialog.getByRole('button', { name: 'London England, United Kingdom' }).click();
+  await expect(panel(page).getByRole('group', { name: /^Today: Rain/ })).toBeVisible();
+  expect(wardrobe.forecastRequests).toHaveLength(1);
+  // Focusing the window keeps the session-only forecast intact.
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(panel(page).getByRole('group', { name: /^Today: Rain/ })).toBeVisible();
+});
+
 test('add weather details by hand, estimate the rest in batches and recover from an estimate error', async ({ page, wardrobe }, info) => {
   wardrobe.hasApiKey = true;
   wardrobe.outfits.push(...Array.from({ length: 6 }, (_, index) => ({ ...structuredClone(saved[1]), id: `extra-${index + 1}`, name: `Extra look ${index + 1}`, weather: undefined, wearHistory: [] })));
