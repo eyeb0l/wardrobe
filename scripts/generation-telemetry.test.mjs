@@ -133,6 +133,33 @@ test('records from before these settings still load and report as unset', () => 
   assert.equal(report.imageUsage[0].meanOutputImageTokens, null);
 });
 
+test('copied or ID-mismatched telemetry files fail visibly instead of biasing rates', async t => {
+  const dir = await fixture(t);
+  const first = generationAttempt(dir, context);
+  await first.start({ model: 'test-model', baseUrl: 'https://provider.invalid', prompt: 'p1' });
+  first.observe({ status: 400 }, { error: { code: 'moderation_blocked' } });
+  await first.finish(false, new Error('refused'));
+  const second = generationAttempt(dir, { ...context, episodeId: 'episode2' });
+  await second.start({ model: 'test-model', baseUrl: 'https://provider.invalid', prompt: 'p2' });
+  await second.finish(true);
+  await manualTelemetry(dir, context, 'upload1', 'uploaded');
+  assert.equal((await readTelemetry(dir)).length, 3);
+
+  const telemetryDir = path.join(dir, 'generation-telemetry');
+  const [refusal] = (await readTelemetry(dir)).filter(r => r.outcome === 'refused');
+  const copyPath = path.join(telemetryDir, `${refusal.id}-1.json`);
+  await fs.writeFile(copyPath, JSON.stringify(refusal));
+  await assert.rejects(readTelemetry(dir), /Invalid generation telemetry record/);
+  await fs.rm(copyPath);
+
+  const mismatchedPath = path.join(telemetryDir, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.json');
+  await fs.writeFile(mismatchedPath, JSON.stringify({ ...refusal, id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' }));
+  await assert.rejects(readTelemetry(dir), /Invalid generation telemetry record/);
+  await fs.rm(mismatchedPath);
+
+  assert.equal((await readTelemetry(dir)).length, 3);
+});
+
 function attempt2(episodeId, extra, seconds) {
   return attempt(episodeId, 1, 'succeeded', { ...extra, finishedAt: new Date(Date.parse('2026-09-21T00:00:01.000Z') + seconds * 1000).toISOString() });
 }

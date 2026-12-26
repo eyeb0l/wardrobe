@@ -1514,3 +1514,185 @@ test("malformed modeled provider bytes fail validation instead of entering revie
   assert.match(failed.stages.modeled.error, /unusable modeled PNG/i);
   assert.equal(failed.stages.modeled.assetUrl, null);
 });
+
+async function callPluginWithStorage(plugin, store, method, url, payload, expectedStatus) {
+  let handler;
+  plugin.configureServer({ middlewares: { use(fn) { handler = fn; } } });
+  const req = Readable.from(payload ? [Buffer.from(JSON.stringify(payload))] : []);
+  Object.assign(req, { method, url, headers: { ...(payload ? { "content-type": "application/json" } : {}) } });
+  let result;
+  const res = { statusCode: 200, setHeader() {}, end(value) { result = Buffer.isBuffer(value) ? value : JSON.parse(value); } };
+  await withStorage(store, () => handler(req, res, () => assert.fail("Unexpected middleware fallthrough")));
+  assert.equal(res.statusCode, expectedStatus, JSON.stringify(result));
+  return result;
+}
+
+test("job enumeration preserves ENOENT fallback but surfaces storage failures on list and startup", async (t) => {
+  const h = await harness(t);
+  const jobsDir = path.join(h.root, "data", "jobs");
+  const makePlugin = () => wardrobeImportApi({
+    env: { OPENAI_API_KEY: "test-key", WARDROBE_DATA_DIR: path.join(h.root, "data"), WARDROBE_MODEL_REFERENCE: "identity.png" },
+  });
+  const plugin = makePlugin();
+  await plugin.configResolved({ root: h.root });
+
+  const enoentStore = {
+    ...fileSystem,
+    async readdir(dir, ...args) {
+      if (path.resolve(String(dir)) === path.resolve(jobsDir)) throw Object.assign(new Error("missing"), { code: "ENOENT" });
+      return fileSystem.readdir(dir, ...args);
+    },
+  };
+  assert.deepEqual(await callPluginWithStorage(plugin, enoentStore, "GET", "/api/import/jobs", undefined, 200), []);
+
+  for (const code of ["EIO", "EACCES"]) {
+    const failingStore = {
+      ...fileSystem,
+      async readdir(dir, ...args) {
+        if (path.resolve(String(dir)) === path.resolve(jobsDir)) throw Object.assign(new Error(`simulated ${code}`), { code });
+        return fileSystem.readdir(dir, ...args);
+      },
+    };
+    await callPluginWithStorage(plugin, failingStore, "GET", "/api/import/jobs", undefined, 500);
+    await assert.rejects(withStorage(failingStore, () => makePlugin().configResolved({ root: h.root })), { code });
+  }
+});
+
+test("failed imported image cleanup remains idempotently retryable without restoring the deleted item", async (t) => {
+  const h = await harness(t);
+  const { jobs: [job] } = await h.request("POST", "/api/import/jobs", { imageBase64: h.source.toString("base64") });
+  await h.request("POST", `/api/import/jobs/${job.id}/stages/crop/approve`);
+  await h.waitForStage(job.id, "garment");
+  await h.request("POST", `/api/import/jobs/${job.id}/stages/garment/approve`);
+  await h.waitForStage(job.id, "modeled");
+  await h.request("POST", `/api/import/jobs/${job.id}/stages/modeled/approve`);
+  const [item] = await h.request("GET", "/api/import/wardrobe");
+  const importedDir = path.join(h.root, "data", "imported");
+
+  const plugin = wardrobeImportApi({
+    env: { OPENAI_API_KEY: "test-key", WARDROBE_DATA_DIR: path.join(h.root, "data"), WARDROBE_MODEL_REFERENCE: "identity.png" },
+  });
+  await plugin.configResolved({ root: h.root });
+
+  // 1. EIO on readdir(importedDir) leaves tombstone committed and assets intact, returns 500.
+  const failReaddir = {
+    ...fileSystem,
+    async readdir(dir, ...args) {
+      if (path.resolve(String(dir)) === path.resolve(importedDir)) throw Object.assign(new Error("io error"), { code: "EIO" });
+      return fileSystem.readdir(dir, ...args);
+    },
+  };
+  await callPluginWithStorage(plugin, failReaddir, "DELETE", `/api/import/wardrobe/${item.id}`, { revision: item.revision }, 500);
+  assert.deepEqual(await h.request("GET", "/api/import/wardrobe"), [], "tombstone hides deleted item immediately");
+  assert.equal((await h.request("GET", item.image)).length > 0, true, "garment image still present before retry");
+
+  // 2. Partial rm failure removes one file and fails the other, still retryable.
+  let failedOnce = false;
+  const failOneRm = {
+    ...fileSystem,
+    async rm(target, ...args) {
+      if (!failedOnce && String(target).endsWith("-modeled.png")) {
+        failedOnce = true;
+        throw Object.assign(new Error("partial rm error"), { code: "EIO" });
+      }
+      return fileSystem.rm(target, ...args);
+    },
+  };
+  await callPluginWithStorage(plugin, failOneRm, "DELETE", `/api/import/wardrobe/${item.id}`, { revision: item.revision }, 500);
+  await h.request("GET", item.image, undefined, 404);
+  assert.equal((await h.request("GET", item.modeledImage)).length > 0, true);
+
+  // 3. Wrong revision cannot trigger cleanup; matching revision completes cleanup and clears pending flag.
+  await h.request("DELETE", `/api/import/wardrobe/${item.id}`, { revision: "wrong-revision" }, 404);
+  await h.request("DELETE", `/api/import/wardrobe/${item.id}`, { revision: item.revision }, 200);
+  await h.request("GET", item.modeledImage, undefined, 404);
+  assert.deepEqual(await h.request("GET", "/api/import/wardrobe"), [], "item remains hidden");
+  const stored = JSON.parse(await readFile(path.join(h.root, "data", "library.json"), "utf8"));
+  assert.equal(stored.find((entry) => entry.id === item.id).hidden, true);
+  assert.equal(stored.find((entry) => entry.id === item.id)._pendingAssetCleanup, undefined);
+  await h.request("DELETE", `/api/import/wardrobe/${item.id}`, { revision: item.revision }, 404);
+});
+
+test("equal-size preserved-mtime reference replacement changes its version token and fails closed on stat error", async (t) => {
+  const h = await harness(t, { WARDROBE_MODEL_REFERENCE: "data/model-reference.png" });
+  const data = path.join(h.root, "data");
+  await mkdir(data, { recursive: true });
+  const target = path.join(data, "model-reference.png");
+
+  // Produce two distinct equal-length 512x512 PNGs.
+  const first = await sharp({ create: { width: 512, height: 512, channels: 3, background: "#224466" } }).png({ compressionLevel: 0 }).toBuffer();
+  const second = await sharp({ create: { width: 512, height: 512, channels: 3, background: "#664422" } }).png({ compressionLevel: 0 }).toBuffer();
+  assert.equal(first.length, second.length);
+  await writeFile(target, first);
+  const initialStat = await fileSystem.stat(target);
+
+  const beforeConfig = await h.request("GET", "/api/import/config");
+  const staleUrl = beforeConfig.modelReferences[0].imageUrl;
+  assert.match(staleUrl, /^\/api\/import\/model-references\/default\?v=[a-f0-9]{20}$/);
+
+  // Replace atomically via rename (new inode) while preserving exact mtime and size.
+  const tmp = path.join(data, "model-reference.next.png");
+  await writeFile(tmp, second);
+  await fileSystem.utimes(tmp, initialStat.atime, initialStat.mtime);
+  await fileSystem.rename(tmp, target);
+
+  const afterConfig = await h.request("GET", "/api/import/config");
+  assert.notEqual(afterConfig.modelReferences[0].imageUrl, staleUrl, "thumbnail URL changes despite equal size and mtime");
+
+  // Stale confirmation must fail with 409 and preserve the second image.
+  const thirdUpload = `data:image/jpeg;base64,${(await sharp({ create: { width: 600, height: 600, channels: 3, background: "#337755" } }).jpeg().toBuffer()).toString("base64")}`;
+  await h.request("PUT", "/api/import/model-references/default", { imageDataUrl: thirdUpload, previousImageUrl: staleUrl }, 409);
+  assert.deepEqual(await readFile(target), second);
+
+  // If version cannot be established (stat error during replacement check), replacement fails closed with 409.
+  const plugin = wardrobeImportApi({
+    env: { OPENAI_API_KEY: "test-key", WARDROBE_DATA_DIR: data, WARDROBE_MODEL_REFERENCE: "data/model-reference.png" },
+  });
+  await plugin.configResolved({ root: h.root });
+  let statCalls = 0;
+  let injectedStatError = false;
+  const flakyStat = {
+    ...fileSystem,
+    async stat(file, ...args) {
+      if (path.resolve(String(file)) === path.resolve(target) && ++statCalls === 3) {
+        injectedStatError = true;
+        throw Object.assign(new Error("stat failed"), { code: "EIO" });
+      }
+      return fileSystem.stat(file, ...args);
+    },
+  };
+  await callPluginWithStorage(plugin, flakyStat, "PUT", "/api/import/model-references/default", { imageDataUrl: thirdUpload, previousImageUrl: "/api/import/model-references/default" }, 409);
+  assert.equal(injectedStatError, true, "stat failure actually occurred during version check");
+  assert.deepEqual(await readFile(target), second);
+});
+
+test("local invalid opaque cutout records failed telemetry instead of a successful candidate", async (t) => {
+  const h = await harness(t);
+  const { jobs: [job] } = await h.request("POST", "/api/import/jobs", { imageBase64: h.source.toString("base64") });
+  const opaque = await sharp({ create: { width: 64, height: 64, channels: 3, background: "white" } }).png().toBuffer();
+  const baseFetch = globalThis.fetch;
+  let editDispatches = 0;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (String(url).endsWith("/images/edits")) {
+      editDispatches++;
+      return Response.json({ data: [{ b64_json: opaque.toString("base64") }] });
+    }
+    return baseFetch(url, options);
+  });
+  await h.request("POST", `/api/import/jobs/${job.id}/stages/crop/approve`);
+  let settled;
+  for (let i = 0; i < 200; i++) {
+    settled = await h.request("GET", `/api/import/jobs/${job.id}`);
+    if (settled.stages.garment.status === "failed") break;
+    await delay(10);
+  }
+  assert.equal(settled.stages.garment.status, "failed");
+  assert.equal(editDispatches, 1);
+  const records = await readTelemetry(path.join(h.root, "data"));
+  assert.equal(records.length, 1);
+  assert.equal(records[0].outcome, "technical_failure");
+  const report = summarizeTelemetry(records);
+  assert.equal(report.overall.firstAttemptSuccess.numerator, 0);
+  assert.equal(report.overall.firstAttemptSuccess.denominator, 1);
+  assert.deepEqual(report.imageUsage, []);
+});

@@ -62,3 +62,22 @@ test("unknown categories and corrupt counters fail closed", async t => {
   await assert.rejects(h.reserve("image"), /Invalid daily API usage/);
   await assert.rejects(h.reserve("text"), /Invalid daily API usage/);
 });
+
+test("explicit null daily counters reject without writing while zero remains valid", async t => {
+  for (const [initial, kind] of [
+    [{ day: day(), calls: 3, textCalls: null }, "text"],
+    [{ day: day(), calls: null, textCalls: 0 }, "image"],
+  ]) {
+    let writes = 0;
+    const raw = JSON.stringify(initial);
+    const store = {
+      async readFile() { return raw; },
+      async writeFile() { writes++; },
+    };
+    await assert.rejects(withStorage(store, () => reservePaidCall(kind)), /Invalid daily API usage/);
+    assert.equal(writes, 0);
+  }
+  const zero = harness(t, { day: day(), calls: 3, textCalls: 0 });
+  await zero.reserve("text");
+  assert.deepEqual(zero.usage(), { day: day(), calls: 3, textCalls: 1 });
+});

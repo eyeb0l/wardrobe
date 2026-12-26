@@ -19,9 +19,18 @@ export async function inspectFinishedCutout(bytes, keyHex, { repair = false, cor
   const { data, info: { width, height } } = await sharp(bytes).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   const key = rgb(keyHex);
   const reach = Math.max(6, Math.ceil(Math.max(width, height) / 64));
+  const radius = Math.max(3, Math.ceil(Math.max(width, height) / 200) + 1);
   let contaminatedPixels = 0, maxSpill = 0, repairedPixels = 0;
   const repaired = repair ? Buffer.from(data) : null;
   const allowed = correctionMask ? await sharp(correctionMask).ensureAlpha().raw().toBuffer() : null;
+  const isProtectedInterior = (px, py) => {
+    if (data[4 * (py * width + px) + 3] < 250) return false;
+    for (let dy = -radius; dy <= radius; dy++) for (let dx = -radius; dx <= radius; dx++) {
+      const nx = px + dx, ny = py + dy;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height || data[4 * (ny * width + nx) + 3] < 250) return false;
+    }
+    return true;
+  };
   const regions = new Map();
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
     const i = 4 * (y * width + x), alpha = data[i + 3] / 255;
@@ -46,9 +55,10 @@ export async function inspectFinishedCutout(bytes, keyHex, { repair = false, cor
     const excess = Number.isFinite(anchor) ? observed - Math.max(0, anchor) : observed;
     if (excess < 18 || excess * alpha < 4) continue;
     // Only resolve residual tint in an established feather, with a nearby
-    // neutral opaque anchor. Opaque pixels need the matting correction mask. Coloured
+    // neutral opaque anchor. Near-opaque pixels (>= 250) require the matting
+    // correction mask and are never edited inside a protected interior. Coloured
     // trims, ambiguous opaque spots and detached details remain review cases.
-    if (repair && (alpha < 1 || allowed?.[i] >= 128) && anchorIndex >= 0) {
+    if (repair && (data[i + 3] < 250 || (allowed?.[i] >= 128 && !isProtectedInterior(x, y))) && anchorIndex >= 0) {
       for (let c = 0; c < 3; c++) repaired[i + c] = data[anchorIndex + c];
       repairedPixels++;
     }

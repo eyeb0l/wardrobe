@@ -25,7 +25,40 @@ export async function normalizeGeneratedTransparency(bytes) {
     if (before[i] >= 128) visiblePixels++;
   }
   const area = width * height;
-  if (transparentPixels < area * 0.01 || visiblePixels < area * 0.001) {
+  const visited = new Uint8Array(area);
+  const queue = new Int32Array(area);
+  let head = 0, tail = 0;
+  let borderPixels = 0;
+  let transparentBorderPixels = 0;
+  const checkBorder = (pixel) => {
+    borderPixels++;
+    if (before[pixel * 4 + 3] <= 8) {
+      transparentBorderPixels++;
+      if (!visited[pixel]) {
+        visited[pixel] = 1;
+        queue[tail++] = pixel;
+      }
+    }
+  };
+  for (let x = 0; x < width; x++) {
+    checkBorder(x);
+    if (height > 1) checkBorder((height - 1) * width + x);
+  }
+  for (let y = 1; y < height - 1; y++) {
+    checkBorder(y * width);
+    if (width > 1) checkBorder(y * width + width - 1);
+  }
+  while (head < tail) {
+    const pixel = queue[head++];
+    const x = pixel % width;
+    const y = (pixel - x) / width;
+    if (x > 0) { const n = pixel - 1; if (!visited[n] && before[n * 4 + 3] <= 8) { visited[n] = 1; queue[tail++] = n; } }
+    if (x + 1 < width) { const n = pixel + 1; if (!visited[n] && before[n * 4 + 3] <= 8) { visited[n] = 1; queue[tail++] = n; } }
+    if (y > 0) { const n = pixel - width; if (!visited[n] && before[n * 4 + 3] <= 8) { visited[n] = 1; queue[tail++] = n; } }
+    if (y + 1 < height) { const n = pixel + width; if (!visited[n] && before[n * 4 + 3] <= 8) { visited[n] = 1; queue[tail++] = n; } }
+  }
+  const exteriorTransparentPixels = tail;
+  if (transparentPixels < area * 0.01 || exteriorTransparentPixels < area * 0.01 || transparentBorderPixels < borderPixels * 0.5 || visiblePixels < area * 0.001) {
     throw invalidCutout("The generated cutout has no usable transparent background or visible garment. The raw result was saved; regenerate it for review.");
   }
 
@@ -47,6 +80,6 @@ export async function normalizeGeneratedTransparency(bytes) {
   }
   return {
     bytes: await sharp(after, { raw: { width, height, channels: 4 } }).png().toBuffer(),
-    diagnostics: { width, height, transparentPixels, visiblePixels, correctedPixels },
+    diagnostics: { width, height, transparentPixels, exteriorTransparentPixels, transparentBorderPixels, visiblePixels, correctedPixels },
   };
 }

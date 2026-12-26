@@ -7,6 +7,7 @@ import test from "node:test";
 import { promisify } from "node:util";
 import { buildOutfitPrompt } from "./outfit-api.mjs";
 import { renderOutfitPrompt } from "./outfit-prompt.mjs";
+import { validateSelection } from "../shared/outfit-selection.mjs";
 
 const run = promisify(execFile);
 const cli = new URL("./outfit-prompt.mjs", import.meta.url).pathname;
@@ -32,6 +33,15 @@ test("the outer layer's closure must be stated, and composition follows the app'
   assert.throws(() => renderOutfitPrompt({ name: "A", setting: "B", garments: [top, bottom], outerLayerConstruction: "pullover" }), /"none" without an outer layer/);
   assert.throws(() => renderOutfitPrompt({ name: "A", setting: "B", garments: [top, { ...top, id: "top-2" }] }), /exactly one top and bottom/);
   assert.match(renderOutfitPrompt({ name: "A", setting: "B", garments: [top, bottom] }).prompt, /Plain understated shoes are allowed/);
+
+  const dress = { id: "dress-1", name: "Linen dress", part: "dresses" };
+  const typo = { id: "typo-1", name: "Blouse", part: "upper_body" };
+  assert.throws(() => renderOutfitPrompt({ name: "A", setting: "B", garments: [top, bottom, dress] }), /part/);
+  assert.throws(() => renderOutfitPrompt({ name: "A", setting: "B", garments: [top, bottom, typo] }), /part/);
+  assert.throws(() => validateSelection(["top", "bottom", "dress-1"], new Map([top, bottom, dress].map(item => [item.id, item]))), /supported outfit garment categories/);
+  assert.throws(() => validateSelection(["top", "bottom", "typo-1"], new Map([top, bottom, typo].map(item => [item.id, item]))), /supported outfit garment categories/);
+  assert.throws(() => renderOutfitPrompt({ name: "A", setting: "B", garments: [{ name: "Navy blouse", part: "upperbody" }, bottom] }), /"garments" must list/);
+  assert.throws(() => renderOutfitPrompt({ name: "A", setting: "B", garments: [{ id: "  ", name: "Navy blouse", part: "upperbody" }, bottom] }), /"garments" must list/);
 });
 
 test("the CLI prints the prompt and the reference order", async (t) => {

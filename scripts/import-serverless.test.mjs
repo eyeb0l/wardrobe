@@ -8,6 +8,7 @@ import test from "node:test";
 import sharp from "sharp";
 import { wardrobeImportApi } from "./import-job-api.mjs";
 import { withStorage } from "./storage-fs.mjs";
+import { readTelemetry, summarizeTelemetry } from "./generation-telemetry.mjs";
 
 async function harness(t, overrides = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "wardrobe-serverless-import-"));
@@ -139,12 +140,23 @@ test("an opaque API result fails from saved bytes without another model call", a
   await h.request("POST", `/api/import/jobs/${job.id}/stages/crop/approve`);
   const first = await h.plugin.runTask(h.tasks[0]);
   assert.equal(first.job.stages.garment.status, "cleaning");
+  const midTelemetry = await readTelemetry(path.join(h.root, "data"));
+  assert.equal(midTelemetry.length, 1);
+  assert.equal(midTelemetry[0].outcome, "unknown", "telemetry stays unknown until cleanup finishes");
   const second = await h.plugin.runTask(h.tasks[0]);
   assert.equal(second.job.stages.garment.status, "failed");
   assert.match(second.job.stages.garment.error, /no transparent PNG background/);
   assert.ok(second.job.stages.garment.failedAssetUrl);
   assert.deepEqual(await h.plugin.runTask(h.tasks[0]), { skipped: true });
   assert.equal(h.requests.length, 2);
+  const finalTelemetry = await readTelemetry(path.join(h.root, "data"));
+  assert.equal(finalTelemetry.length, 1);
+  assert.equal(finalTelemetry[0].id, midTelemetry[0].id, "finishes the same attempt record");
+  assert.equal(finalTelemetry[0].outcome, "technical_failure");
+  const report = summarizeTelemetry(finalTelemetry);
+  assert.equal(report.overall.firstAttemptSuccess.numerator, 0);
+  assert.equal(report.overall.firstAttemptSuccess.denominator, 1);
+  assert.deepEqual(report.imageUsage, []);
 });
 
 test("HTTP success waits for durable scheduling and failed scheduling remains manually retryable", async (t) => {

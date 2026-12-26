@@ -49,3 +49,52 @@ test("cancellation, timeouts and network failures are reported separately and ne
   });
   await assert.rejects(generateTryOn(await input({ timeoutMs: 5, fetch: slow })), error => error.status === 504 && /timed out/.test(error.message));
 });
+
+test("timeouts and cancellations while reading the response body preserve 504/499 and usage warning", async () => {
+  let dispatches = 0;
+  const slowBody = (_url, init) => {
+    dispatches++;
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      json: () => new Promise((_resolve, reject) => {
+        const keepAlive = setTimeout(() => {}, 1000);
+        init.signal.addEventListener("abort", () => { clearTimeout(keepAlive); reject(init.signal.reason || new Error("aborted")); }, { once: true });
+      }),
+    });
+  };
+  await assert.rejects(
+    generateTryOn(await input({ timeoutMs: 10, fetch: slowBody })),
+    error => error.status === 504 && /Check API usage before trying again/.test(error.message),
+  );
+  assert.equal(dispatches, 1);
+
+  const controller = new AbortController();
+  dispatches = 0;
+  const cancellingBody = (_url, init) => {
+    dispatches++;
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      json: () => new Promise((_resolve, reject) => {
+        init.signal.addEventListener("abort", () => reject(init.signal.reason || new Error("aborted")), { once: true });
+        queueMicrotask(() => controller.abort());
+      }),
+    });
+  };
+  await assert.rejects(
+    generateTryOn(await input({ signal: controller.signal, fetch: cancellingBody })),
+    error => error.status === 499,
+  );
+  assert.equal(dispatches, 1);
+
+  // Ordinary malformed JSON and non-JSON error responses keep their 502 handling.
+  await assert.rejects(
+    generateTryOn(await input({ fetch: async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError("bad json"); } }) })),
+    error => error.status === 502 && /usable preview/.test(error.message),
+  );
+  await assert.rejects(
+    generateTryOn(await input({ fetch: async () => ({ ok: false, status: 429, json: async () => { throw new SyntaxError("plain error"); } }) })),
+    error => error.status === 502 && /HTTP 429/.test(error.message),
+  );
+});

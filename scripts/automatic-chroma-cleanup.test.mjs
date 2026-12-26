@@ -66,3 +66,23 @@ test('preservation rejects erased pieces and altered opaque interiors', () => {
   const result=inspectPreservation(baseline,{raw:erased});
   assert.equal(result.safe,false);assert.equal(result.missingComponents,1);
 });
+
+test('final colour repair never alters a protected near-opaque interior detail', async () => {
+  const size = 1024;
+  const raw = Buffer.alloc(size * size * 4);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const inside = x >= 61 && x < 61 + 901 && y >= 487 && y < 487 + 50;
+    const pixel = x === 71 && y === 512 ? [50, 200, 50, 253] : inside ? [190, 190, 190, 255] : [0, 255, 0, 255];
+    raw.set(pixel, 4 * (y * size + x));
+  }
+  const source = await sharp(raw, { raw: { width: size, height: size, channels: 4 } }).png().toBuffer();
+  const result = await automaticChromaCleanup(source, '#00ff00', { strengths: [46] });
+  const saved = await sharp(result.bytes).ensureAlpha().raw().toBuffer();
+  const offset = 4 * (512 * size + 71);
+  assert.deepEqual([...saved.subarray(offset, offset + 4)], [50, 200, 50, 253]);
+  assert.equal(result.diagnostics.repairedPixels, 0);
+  assert.equal(result.diagnostics.contaminatedPixels, 1);
+  assert.equal(result.diagnostics.clean, false);
+  const baseline = await processChromaBackground(source, '#00ff00', { tolerance: 46, includeRaw: true });
+  assert.equal(inspectPreservation(baseline, { raw: saved }, '#00ff00').protectedChanged, 0);
+});

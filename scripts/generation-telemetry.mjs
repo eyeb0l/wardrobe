@@ -48,6 +48,7 @@ export function apiTelemetry(response, result) {
 export function generationAttempt(dataDir, context) {
   let record;
   return {
+    get id() { return record?.id || null; },
     async start({ model, baseUrl, prompt, images = [], settings = {} }) {
       record = { version: 1, kind: 'attempt', id: randomUUID(), ...context,
         provider: providerTelemetry(baseUrl), model, complexity: settings.complexity ?? null, moderation: settings.moderation ?? null, markup: settings.markup === true, promptHash: hash(prompt),
@@ -56,6 +57,7 @@ export function generationAttempt(dataDir, context) {
       await persist(dataDir, record);
     },
     observe(response, result) { if (record) Object.assign(record, apiTelemetry(response, result)); },
+    async save() { if (record) await persist(dataDir, record); },
     async finish(succeeded, error) {
       if (!record) return;
       record.outcome = record.refused ? 'refused' : succeeded ? 'succeeded' : 'technical_failure';
@@ -64,6 +66,21 @@ export function generationAttempt(dataDir, context) {
       await persist(dataDir, record);
     },
   };
+}
+
+export async function finishGenerationAttempt(dataDir, attemptId, succeeded, error) {
+  if (typeof attemptId !== 'string' || !/^[a-f0-9-]{36}$/i.test(attemptId)) return;
+  try {
+    const file = path.join(dataDir, 'generation-telemetry', `${attemptId}.json`);
+    const record = JSON.parse(await readFile(file, 'utf8'));
+    if (!record || record.kind !== 'attempt' || record.id !== attemptId) return;
+    record.outcome = record.refused ? 'refused' : succeeded ? 'succeeded' : 'technical_failure';
+    record.errorKind = succeeded ? null : token(error?.name) || 'Error';
+    record.finishedAt = new Date().toISOString();
+    await persist(dataDir, record);
+  } catch {
+    if (!warned) { warned = true; console.warn('Generation telemetry could not be saved; reporting coverage may be incomplete.'); }
+  }
 }
 
 export async function manualTelemetry(dataDir, context, uploadId, action) {
@@ -79,7 +96,11 @@ export async function readTelemetry(dataDir) {
   const files = names.filter(name => /^[a-f0-9-]+\.json$/.test(name));
   const records = [];
   for (let offset = 0; offset < files.length; offset += 50) {
-    records.push(...await Promise.all(files.slice(offset, offset + 50).map(async name => JSON.parse(await readFile(path.join(dir, name), 'utf8')))));
+    records.push(...await Promise.all(files.slice(offset, offset + 50).map(async name => {
+      const record = JSON.parse(await readFile(path.join(dir, name), 'utf8'));
+      if (record?.id !== name.slice(0, -5)) throw new Error('Invalid generation telemetry record');
+      return record;
+    })));
   }
   if (records.some(record => !record || record.version !== 1 || typeof record.id !== 'string' || typeof record.episodeId !== 'string' || !record.episodeId
     || !Array.isArray(record.garments) || record.garments.some(g => !g || typeof g.id !== 'string' || typeof g.category !== 'string')

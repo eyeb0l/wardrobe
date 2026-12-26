@@ -30,7 +30,7 @@ export async function withLibraryLock(file, callback) {
 }
 
 export function publicLibraryItem(item) {
-  const { _editVersion, hidden, ...record } = item;
+  const { _editVersion, _pendingAssetCleanup, hidden, ...record } = item;
   record.availability = garmentAvailability(item);
   // Care joins the revision only once recorded, so adding the field leaves
   // every existing item's revision (and any open editor) unchanged.
@@ -123,15 +123,32 @@ export function reorderLibrary(file, payload) {
 export function deleteLibraryItem(file, id, revision) {
   return withLibraryLock(file, async () => {
     const records = await readLibrary(file);
-    const item = checkedItem(records, id, revision);
     // Items managed outside the importer remain in the manifest, but their
     // hidden state now follows the user across devices and generation inputs.
     const imported = /^import-[a-f0-9-]{36}$/i.test(id);
+    const pending = imported ? records.find(value => value.id === id && value.hidden === true && typeof value._pendingAssetCleanup === 'string') : null;
+    if (pending) {
+      if (typeof revision !== 'string' || revision !== pending._pendingAssetCleanup) throw fail('Wardrobe item no longer exists.', 404);
+      return { deleted: true, id, imported: true };
+    }
+    const item = checkedItem(records, id, revision);
     // Keep a tombstone even for imports, so a delayed approval or an old
     // browser migration cannot recreate an item the user deleted.
-    const next = records.map(value => value === item ? { ...item, hidden: true, _editVersion: randomUUID() } : value);
+    const next = records.map(value => value === item
+      ? { ...item, hidden: true, _editVersion: randomUUID(), ...(imported ? { _pendingAssetCleanup: revision } : {}) }
+      : value);
     await atomicJson(file, next);
     return { deleted: true, id, imported };
+  });
+}
+
+export function completeDeletedImportCleanup(file, id) {
+  return withLibraryLock(file, async () => {
+    const records = await readLibrary(file);
+    const item = records.find(value => value.id === id && value.hidden === true && value._pendingAssetCleanup !== undefined);
+    if (!item) return;
+    const { _pendingAssetCleanup, ...cleaned } = item;
+    await atomicJson(file, records.map(value => value === item ? cleaned : value));
   });
 }
 
