@@ -17,14 +17,39 @@ const plan = (number = 1, garmentIds = ["top-3", `bottom-${number}`]) => ({
   outerLayerNote: garmentIds.includes("outer-1") ? "A visible full button front." : "",
 });
 
+const ISOLATED_ENV = [
+  "OPENAI_API_KEY",
+  "OPENAI_API_BASE_URL",
+  "OPENAI_IMAGE_MODEL",
+  "OPENAI_VISION_MODEL",
+  "OPENAI_MODELED_MODEL",
+  "OPENAI_IMAGE_QUALITY",
+  "OPENAI_IMAGE_COMPLEXITY",
+  "OPENAI_MODELED_COMPLEXITY",
+  "OPENAI_MARKUP_COMPLEXITY",
+  "OPENAI_GARMENT_COMPLEXITY",
+  "OPENAI_TRYON_COMPLEXITY",
+];
+const envSnapshots = new WeakMap();
+
+function isolateEnv(t) {
+  if (!envSnapshots.has(t)) {
+    const snapshot = Object.fromEntries(ISOLATED_ENV.map((name) => [name, process.env[name]]));
+    envSnapshots.set(t, snapshot);
+    t.after(() => {
+      for (const [name, value] of Object.entries(snapshot)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    });
+  }
+  for (const name of ISOLATED_ENV) delete process.env[name];
+}
+
 async function harness(t, { env = {}, timeoutMs, seed = true, edit, analysis, beforePaidCall } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "wardrobe-outfits-test-"));
   t.after(async () => { await plugin?.closeBundle(); await rm(root, { recursive: true, force: true }); });
-  for (const name of ["OPENAI_IMAGE_MODEL", "OPENAI_VISION_MODEL", "OPENAI_MODELED_MODEL", "OPENAI_IMAGE_QUALITY"]) {
-    const original = process.env[name];
-    delete process.env[name];
-    t.after(() => { if (original === undefined) delete process.env[name]; else process.env[name] = original; });
-  }
+  isolateEnv(t);
   const dataDir = path.join(root, "custom-data");
   await mkdir(path.join(dataDir, "imported"), { recursive: true });
   await mkdir(path.join(dataDir, "outfit-images"), { recursive: true });

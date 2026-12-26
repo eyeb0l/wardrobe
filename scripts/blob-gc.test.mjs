@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PGlite } from '@electric-sql/pglite';
 import { createCloudStore, CLOUD_ROOT } from './cloud-store.mjs';
+import { managedBlob } from './blob-gc.mjs';
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { maintenance } from '../server/maintenance.mjs';
@@ -41,6 +42,15 @@ test('GC protects live originals, copies and derivatives; only deletes seven-day
   await h.store.withLease(async () => { await h.store.copyFile(h.file, copy); await h.store.rm(h.file); });
   const foreign = 'https://test.private.blob.vercel-storage.com/wardrobe/keep.png';
   h.objects.set(foreign, { url: foreign, pathname: 'wardrobe/keep.png', size: 1 });
+  const foreignDigestPath = `wardrobe/${'a'.repeat(64)}.png`;
+  const foreignDigest = `https://test.private.blob.vercel-storage.com/${foreignDigestPath}`;
+  h.objects.set(foreignDigest, { url: foreignDigest, pathname: foreignDigestPath, size: 42 });
+  const foreignHex36Path = `wardrobe/${'b'.repeat(36)}.png`;
+  const foreignHex36 = `https://test.private.blob.vercel-storage.com/${foreignHex36Path}`;
+  h.objects.set(foreignHex36, { url: foreignHex36, pathname: foreignHex36Path, size: 17 });
+  const foreignGluedPath = `wardrobe/${randomUUID()}extra.png`;
+  const foreignGlued = `https://test.private.blob.vercel-storage.com/${foreignGluedPath}`;
+  h.objects.set(foreignGlued, { url: foreignGlued, pathname: foreignGluedPath, size: 19 });
   assert.equal((await h.store.collectGarbage()).pending, 0);
   assert.equal(h.removed.length, 0);
   await h.store.withLease(() => h.store.rm(copy));
@@ -50,8 +60,59 @@ test('GC protects live originals, copies and derivatives; only deletes seven-day
   assert.equal((await h.store.collectGarbage()).deleted, 0, 'upload age is not enough: seven days start at first orphan observation');
   await h.age();
   assert.equal((await h.store.collectGarbage()).deleted, 2);
-  assert.equal(h.objects.size, 1); assert.ok(h.objects.has(foreign));
+  assert.equal(h.objects.size, 4);
+  for (const url of [foreign, foreignDigest, foreignHex36, foreignGlued]) {
+    assert.ok(h.objects.has(url), `foreign object must survive: ${url}`);
+    assert.equal(h.removed.includes(url), false);
+  }
   assert.equal((await h.pg.query('SELECT * FROM wardrobe_image_variants')).rows.length, 0);
+});
+
+test('GC rechecks and quarantines previously queued ineligible URLs before deletion and preserves valid upload shapes', async t => {
+  const h = await fixture(t);
+  const id = randomUUID();
+  const digest = 'a'.repeat(64);
+  for (const pathname of [
+    `wardrobe/${id}`,
+    `wardrobe/${id}.png`,
+    `wardrobe/${id}-AbCdEf123456.png`,
+    `wardrobe/${id}-${randomUUID()}.webp`,
+    `wardrobe/display/${digest}.webp`,
+    `wardrobe/display/${digest}-AbCd1234.webp`,
+  ]) {
+    assert.equal(managedBlob({ url: `https://test.private.blob.vercel-storage.com/${pathname}`, pathname, size: 10 }), true, pathname);
+  }
+  for (const pathname of [
+    `wardrobe/${digest}.png`,
+    `wardrobe/${'f'.repeat(36)}.png`,
+    `wardrobe/${id}suffix.png`,
+    `wardrobe/${id}/nested.png`,
+    `wardrobe/display/${digest}extra.webp`,
+    `wardrobe/keep.png`,
+  ]) {
+    assert.equal(managedBlob({ url: `https://test.private.blob.vercel-storage.com/${pathname}`, pathname, size: 10 }), false, pathname);
+  }
+  const queuedPending = `https://test.private.blob.vercel-storage.com/wardrobe/${digest}.png`;
+  const queuedDeleting = `https://test.private.blob.vercel-storage.com/wardrobe/${'c'.repeat(40)}.png`;
+  h.objects.set(queuedPending, { url: queuedPending, pathname: `wardrobe/${digest}.png`, size: 100 });
+  h.objects.set(queuedDeleting, { url: queuedDeleting, pathname: `wardrobe/${'c'.repeat(40)}.png`, size: 200 });
+  await h.pg.query(
+    `INSERT INTO wardrobe_blob_gc (blob_url, size, first_unreferenced_at, state)
+     VALUES ($1, 100, clock_timestamp() - interval '8 days', 'pending'),
+            ($2, 200, clock_timestamp() - interval '8 days', 'deleting')`,
+    [queuedPending, queuedDeleting],
+  );
+  await h.store.withLease(() => h.store.rm(h.file));
+  await h.store.collectGarbage();
+  await h.age();
+  const result = await h.store.collectGarbage();
+  assert.equal(result.deleted, 1);
+  assert.equal(result.pending, 0);
+  assert.deepEqual(h.removed, [h.original]);
+  assert.ok(h.objects.has(queuedPending));
+  assert.ok(h.objects.has(queuedDeleting));
+  const remaining = await h.pg.query("SELECT blob_url FROM wardrobe_blob_gc WHERE state <> 'deleted'");
+  assert.deepEqual(remaining.rows, []);
 });
 
 test('restoring a reference resets the grace period, including its display copies', async t => {
