@@ -10,7 +10,7 @@ export function activeImportJobIds(jobs) {
   }).map((job) => job.id);
 }
 
-// One request per tick covers every polled job; the server caps each read.
+// The server rejects a read of more than 32 jobs, so each tick reads in batches.
 export const POLL_BATCH_SIZE = 32;
 export function importPollUrls(api, ids) {
   const urls = [];
