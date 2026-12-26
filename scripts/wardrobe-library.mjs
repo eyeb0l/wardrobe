@@ -1,13 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from './storage-fs.mjs';
 import { atomicJson } from './outfit-storage.mjs';
-import { compareWardrobeItems, resetOrderOnCategoryChange } from '../shared/wardrobe-order.mjs';
+import { compareWardrobeItems, resetOrderOnCategoryChange, WARDROBE_PARTS } from '../shared/wardrobe-order.mjs';
 import { garmentAvailability } from '../shared/garment-availability.mjs';
 import { normalizeCare } from '../shared/garment-care.mjs';
 
 const locks = new Map();
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
-const parts = new Set(['upperbody', 'dresses', 'wholebody_up', 'lowerbody', 'accessories_up', 'shoes']);
+const parts = new Set(WARDROBE_PARTS);
 export const editableFields = ['name', 'part', 'color', 'secondaryColor', 'tags', 'availability', 'care'];
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
 

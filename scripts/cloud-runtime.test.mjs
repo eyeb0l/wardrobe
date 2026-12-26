@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { PGlite } from "@electric-sql/pglite";
 import { CLOUD_ROOT, createCloudStore } from "./cloud-store.mjs";
 import { currentStorage, mkdir, readFile, withStorage, writeFile } from "./storage-fs.mjs";
 import { createPlugin } from "../server/plugins.mjs";
@@ -13,41 +12,17 @@ import sharp from "sharp";
 import { outsideRequestLease, independentDecisionLeases, leaseFreeRequests } from "../server/request-lease.mjs";
 import { decide } from "./decisions.mjs";
 import { decisionsResponse } from "./test-helpers/decisions-response.mjs";
+import { testBlob, testDatabase } from "./test-helpers/cloud-fixtures.mjs";
 
 async function harness(t) {
   // All persistence is an embedded test database and private in-memory blobs.
   // Any accidental live provider/network call must fail immediately.
   t.mock.method(globalThis, "fetch", async () => assert.fail("Cloud runtime tests must never make network or paid API calls"));
-  const pg = new PGlite();
-  t.after(() => pg.close());
-  const database = {
-    async query(sql, values = []) { return (await pg.query(sql, values)).rows; },
-    async transaction(statements) {
-      return pg.transaction(async (transaction) => {
-        const results = [];
-        for (const { text, values = [] } of statements) results.push((await transaction.query(text, values)).rows);
-        return results;
-      });
-    },
-  };
-  const blobs = new Map();
-  const blobReads = [];
-  const blob = {
-    async put(name, bytes, options) {
-      assert.equal(options.access, "private");
-      assert.equal(options.allowOverwrite, false);
-      const url = `https://runtime-private.test/${name}`;
-      assert.ok(!blobs.has(url));
-      blobs.set(url, Buffer.from(bytes));
-      return { url };
-    },
-    async get(url, options) {
-      blobReads.push({ url, options });
-      assert.equal(options.access, "private");
-      assert.equal(options.useCache, true);
-      return blobs.has(url) ? { statusCode: 200, stream: new Response(blobs.get(url)).body } : null;
-    },
-  };
+  const { pg, database } = testDatabase(t);
+  const { blob, blobs, reads: blobReads } = testBlob((options) => {
+    assert.equal(options.access, "private");
+    assert.equal(options.useCache, true);
+  });
   const store = createCloudStore({ database, blob });
   await store.initialize();
   const write = (operation) => store.withLease(() => withStorage(store, operation));

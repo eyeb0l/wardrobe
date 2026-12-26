@@ -1,20 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { PGlite } from "@electric-sql/pglite";
 import { createCloudStore, CLOUD_ROOT } from "./cloud-store.mjs";
 import { upgradeCloudSchema } from "./upgrade-cloud-schema.mjs";
+import { testDatabase } from "./test-helpers/cloud-fixtures.mjs";
 
 async function harness(t) {
-  const pg = new PGlite();
-  t.after(() => pg.close());
-  const database = {
-    async query(text, values = []) { return (await pg.query(text, values)).rows; },
-    async transaction(statements) { return pg.transaction(async (tx) => {
-      const results = [];
-      for (const { text, values = [] } of statements) results.push((await tx.query(text, values)).rows);
-      return results;
-    }); },
-  };
+  const { pg, database } = testDatabase(t);
   const blob = { async put(name) { return { url: `https://private.test/${name}` }; }, async get() { return null; } };
   const store = createCloudStore({ database, blob });
   await store.initialize();
@@ -29,7 +20,7 @@ const plan = async (pg, sql, values = []) => {
 
 test("prefix operations match exactly one subtree, including LIKE metacharacters and sibling names", async (t) => {
   const { store } = await harness(t);
-  const dirs = ["jobs", "jobs/a", "jobs-old", "jobs0", "jobs.x", "a_b", "aXb", "a%b", "a%bc", "é", "é/x"];
+  const dirs = ["jobs", "jobs/a", "jobs-old", "jobs0", "jobs.x", "a_b", "a_b-old", "a_b0", "aXb", "a%b", "a%bc", "é", "é/x"];
   await store.withLease(async () => {
     for (const dir of dirs) await store.mkdir(`${CLOUD_ROOT}/${dir}`, { recursive: true });
     for (const dir of dirs) await store.writeFile(`${CLOUD_ROOT}/${dir}/f.json`, "{}");
@@ -43,11 +34,12 @@ test("prefix operations match exactly one subtree, including LIKE metacharacters
     await store.rm(`${CLOUD_ROOT}/a%b`, { recursive: true });
     await store.rename(`${CLOUD_ROOT}/jobs`, `${CLOUD_ROOT}/moved`);
   });
-  assert.deepEqual(await store.readdir(CLOUD_ROOT), ["a%bc", "aXb", "jobs-old", "jobs.x", "jobs0", "moved", "é"]);
+  assert.deepEqual(await store.readdir(CLOUD_ROOT), ["a%bc", "aXb", "a_b-old", "a_b0", "jobs-old", "jobs.x", "jobs0", "moved", "é"]);
   assert.deepEqual(await store.readdir(`${CLOUD_ROOT}/moved`), ["a", "f.json"]);
   assert.deepEqual(await store.readdir(`${CLOUD_ROOT}/moved/a`), ["f.json"]);
-  for (const dir of ["aXb", "a%bc", "jobs-old", "jobs0", "jobs.x"]) assert.deepEqual(await store.readdir(`${CLOUD_ROOT}/${dir}`), ["f.json"]);
-  await store.withLease(() => store.mkdir(`${CLOUD_ROOT}/empty`));
+  for (const dir of ["aXb", "a_b-old", "a_b0", "a%bc", "jobs-old", "jobs0", "jobs.x"]) assert.deepEqual(await store.readdir(`${CLOUD_ROOT}/${dir}`), ["f.json"]);
+  // Occupied siblings just outside the range must not make this look non-empty.
+  await store.withLease(async () => { for (const dir of ["empty", "empty-old", "empty0"]) await store.mkdir(`${CLOUD_ROOT}/${dir}`); });
   await assert.rejects(store.withLease(() => store.rename(`${CLOUD_ROOT}/aXb`, `${CLOUD_ROOT}/moved`)), { code: "ENOTEMPTY" });
   await store.withLease(() => store.rename(`${CLOUD_ROOT}/aXb`, `${CLOUD_ROOT}/empty`));
   assert.deepEqual(await store.readdir(`${CLOUD_ROOT}/empty`), ["f.json"]);
@@ -56,13 +48,11 @@ test("prefix operations match exactly one subtree, including LIKE metacharacters
 test("descendant and Blob reference lookups can use indexes", async (t) => {
   const { pg } = await harness(t);
   const prefix = `${CLOUD_ROOT}/jobs`;
-  const descendants = await plan(pg, `SELECT path FROM wardrobe_files WHERE path COLLATE "C" >= $1 || '/' AND path COLLATE "C" < $1 || '0'
-    AND left(path, length($1) + 1) = $1 || '/'`, [prefix]);
+  const descendants = await plan(pg, `SELECT path FROM wardrobe_files WHERE path COLLATE "C" >= $1 || '/' AND path COLLATE "C" < $1 || '0'`, [prefix]);
   assert.match(descendants, /Index (Only )?Scan using wardrobe_files_path_c|Bitmap Index Scan on wardrobe_files_path_c/);
   // plpgsql reuses generic plans, where a parameterized LIKE prefix could not use an index.
   await pg.exec(`SET plan_cache_mode = force_generic_plan; SET enable_seqscan = off;
-    PREPARE descendants(text) AS DELETE FROM wardrobe_files WHERE path = $1 OR (path COLLATE "C" >= $1 || '/' AND path COLLATE "C" < $1 || '0'
-      AND left(path, length($1) + 1) = $1 || '/')`);
+    PREPARE descendants(text) AS DELETE FROM wardrobe_files WHERE path = $1 OR (path COLLATE "C" >= $1 || '/' AND path COLLATE "C" < $1 || '0')`);
   const generic = (await pg.query(`EXPLAIN EXECUTE descendants('${prefix}')`)).rows.map(row => row["QUERY PLAN"]).join("\n");
   await pg.exec("DEALLOCATE descendants; RESET plan_cache_mode; RESET enable_seqscan");
   assert.match(generic, /wardrobe_files_path_c/);

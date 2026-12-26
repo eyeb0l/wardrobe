@@ -1,7 +1,6 @@
 import { test as base, expect } from '@playwright/test';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
 import sharp from 'sharp';
+import { healthOf, writeHealth } from './browser-health.mjs';
 
 const artwork = async (color, dress = false) => `data:image/png;base64,${(await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="300" height="360"><path d="${dress ? 'M115 45 L185 45 L190 125 L260 320 L40 320 L110 125 Z' : 'M100 55 L125 40 L175 40 L200 55 L260 115 L220 160 L200 140 L200 290 L100 290 L100 140 L80 160 L40 115 Z'}" fill="${color}"/></svg>`)).png().toBuffer()).toString('base64')}`;
 const fixtures = await Promise.all([
@@ -13,13 +12,12 @@ const fixtures = await Promise.all([
 const test = base.extend({
   wardrobe: async ({ page }, use, testInfo) => {
     const state = { items: structuredClone(fixtures), moves: [], fail: false, allowReadFailure: false };
-    const health = { errors: [], failedRequests: [], httpErrors: [] };
-    page.on('pageerror', error => health.errors.push(error.message));
-    page.on('console', message => { if (message.type() === 'error' && !message.text().includes('409 (Conflict)')
-      && !(state.allowReadFailure && message.text() === 'Failed to load resource: the server responded with a status of 503 (Service Unavailable)')) health.errors.push(message.text()); });
-    page.on('requestfailed', request => { if (!request.failure()?.errorText.includes('ERR_ABORTED')) health.failedRequests.push(request.url()); });
-    page.on('response', response => { if (response.status() >= 400 && response.status() !== 409
-      && !(state.allowReadFailure && response.status() === 503 && new URL(response.url()).pathname === '/api/import/wardrobe')) health.httpErrors.push(response.url()); });
+    const health = healthOf(page, {
+      allowConsole: m => m.text().includes('409 (Conflict)')
+        || (state.allowReadFailure && m.text() === 'Failed to load resource: the server responded with a status of 503 (Service Unavailable)'),
+      allowHttp: r => r.status() === 409
+        || (state.allowReadFailure && r.status() === 503 && new URL(r.url()).pathname === '/api/import/wardrobe'),
+    });
     await page.addInitScript(() => localStorage.setItem('wardrobe:welcome:v1', 'complete'));
     await page.route('**/api/**', async route => {
     if (new URL(route.request().url()).pathname === '/api/outfits' && route.request().method() === 'GET') return route.fulfill({ json: { outfits: [] } });
@@ -42,10 +40,7 @@ const test = base.extend({
     await expect(page.locator('.gallery-item')).toHaveCount(5);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
     await use(state);
-    const file = testInfo.outputPath('browser-health.json');
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, JSON.stringify(health, null, 2));
-    expect(health).toEqual({ errors: [], failedRequests: [], httpErrors: [] });
+    await writeHealth(testInfo, health);
   },
 });
 const order = page => page.locator('.gallery-item').evaluateAll(elements => elements.map(element => element.dataset.testid.replace('wardrobe-item-', '')));

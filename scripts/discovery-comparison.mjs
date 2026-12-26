@@ -1,7 +1,7 @@
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { orderDiscovery } from "../shared/outfit-discovery.mjs";
-import { canonicalDiscoveryCandidates, discoveryBatches, maximumBatchedDiscoveryCalls, promoteDiscoveryBatch, rankBatchedDiscovery, rankDiscovery } from "./discovery-ranking.mjs";
+import { canonicalDiscoveryCandidates, discoveryBatches, maximumBatchedDiscoveryCalls, promoteDiscoveryBatch, rankBatchedDiscovery, rankDiscovery, scoreGroups } from "./discovery-ranking.mjs";
 import { loadDiscoverySubject } from "./outfit-discovery-api.mjs";
 import { decisionImageIdentity } from "./decision-images.mjs";
 import { shuffledCandidates } from "./discovery-sensitivity.mjs";
@@ -148,22 +148,6 @@ export function scoreHumanAgreement(rankings, item) {
     returnedCandidates: ordered.length, humanUnknownCandidates: item.candidates.length - labels.size,
     ignoredHumanUnknownResults: ordered.filter(row => !labels.has(row.id)).length,
     interpretation: "Agreement with the reviewer on these cases; unknown human labels are omitted from relevance metrics. Stability is reported separately." };
-}
-
-async function scoreGroups(groups, scoreBatch, ensureActive, phase) {
-  let next = 0, failure;
-  const results = new Array(groups.length);
-  const check = () => { ensureActive(); if (failure) throw failure; };
-  const worker = async () => {
-    while (!failure && next < groups.length) {
-      const index = next++;
-      try { check(); results[index] = await scoreBatch(groups[index], { phase, ensureActive: check }); }
-      catch (error) { failure ||= error; }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(2, groups.length) }, worker));
-  if (failure) throw failure;
-  check(); return results;
 }
 
 export async function rankComparisonApproach({ candidates, method, seeds, scoreBatch, ensureActive = () => {} }) {

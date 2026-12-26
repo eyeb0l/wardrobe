@@ -1,42 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { PGlite } from "@electric-sql/pglite";
 import { createCloudStore, CLOUD_ROOT } from "./cloud-store.mjs";
+import { testBlob, testDatabase } from "./test-helpers/cloud-fixtures.mjs";
 
 const file = (name, contents) => ({ path: `${CLOUD_ROOT}/${name}`, bytes: Buffer.from(contents) });
 const png = Buffer.from([137, 80, 78, 71, 0, 255, 1]);
 
 async function harness(t) {
-  const pg = new PGlite();
-  t.after(() => pg.close());
-  const database = {
-    async query(text, values = []) { return (await pg.query(text, values)).rows; },
-    async transaction(statements) {
-      return pg.transaction(async (tx) => {
-        const results = [];
-        for (const { text, values = [] } of statements) results.push((await tx.query(text, values)).rows);
-        return results;
-      });
-    },
-  };
-  const blobs = new Map();
-  const reads = [];
-  const blob = {
-    async put(name, bytes, options) {
-      assert.equal(options.access, "private");
-      assert.equal(options.addRandomSuffix, true);
-      assert.equal(options.allowOverwrite, false);
-      const url = `https://private.test/${name}`;
-      assert.ok(!blobs.has(url));
-      blobs.set(url, Buffer.from(bytes));
-      return { url };
-    },
-    async get(url, options) {
-      reads.push({ url, options });
-      const bytes = blobs.get(url);
-      return bytes ? { statusCode: 200, stream: new Response(bytes).body } : null;
-    },
-  };
+  const { pg, database } = testDatabase(t);
+  const { blob, blobs, reads } = testBlob();
   const store = createCloudStore({ database, blob });
   await store.initialize();
   const expire = () => pg.query("UPDATE wardrobe_storage_lease SET expires_at = clock_timestamp() - interval '1 second' WHERE id = 1");

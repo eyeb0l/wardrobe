@@ -1,7 +1,7 @@
 import { test as base, expect } from '@playwright/test';
-import { writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
+import { healthOf, writeHealth } from './browser-health.mjs';
 
 const picture = async (top, bottom) => `data:image/png;base64,${(await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="500" height="500"><rect width="500" height="500" fill="#eee8de"/><path d="M185 55 L220 40 Q250 75 280 40 L315 55 L360 180 L310 195 L290 130 L295 250 H205 L210 130 L190 195 L140 180Z" fill="${top}"/><path d="M205 275 H295 L320 460 H265 L250 350 L235 460 H180Z" fill="${bottom}"/></svg>`)).png().toBuffer()).toString('base64')}`;
 const pictures = await Promise.all([['#36495c','#baa98a'],['#a39a85','#424b59'],['#737c60','#c6bca7'],['#ad6f57','#453f39'],['#b7ab95','#6e7780'],['#a3aaa0','#747066']].map(([top,bottom])=>picture(top,bottom)));
@@ -23,13 +23,12 @@ const initial=[
 ];
 const test=base.extend({
   wardrobe:async({page,context},use,info)=>{
-    const health={errors:[],failedRequests:[],httpErrors:[]};
     const state={outfits:structuredClone(initial),items:structuredClone(items),posts:[],failRead:false,failWardrobe:false,brokenImages:false};
     await page.clock.setFixedTime(new Date('2026-10-22T12:00:00Z'));
-    page.on('pageerror',e=>health.errors.push(e.message));
-    page.on('console',m=>{if(m.type()==='error'&&!m.text().includes('503 (Service Unavailable)')&&!(state.brokenImages&&m.text().includes('404 (Not Found)')&&m.location().url.endsWith('/api/shortlist-missing.png')))health.errors.push(m.text());});
-    page.on('requestfailed',r=>{if(!r.failure()?.errorText.includes('ERR_ABORTED'))health.failedRequests.push(r.url());});
-    page.on('response',r=>{if(r.status()>=400&&r.status()!==503&&!(state.brokenImages&&r.url().endsWith('/api/shortlist-missing.png')))health.httpErrors.push(r.url());});
+    const health = healthOf(page, {
+      allowConsole: m => m.text().includes('503 (Service Unavailable)')||(state.brokenImages&&m.text().includes('404 (Not Found)')&&m.location().url.endsWith('/api/shortlist-missing.png')),
+      allowHttp: r => r.status()===503||(state.brokenImages&&r.url().endsWith('/api/shortlist-missing.png')),
+    });
     await context.addInitScript(()=>localStorage.setItem('wardrobe:welcome:v1','complete'));
     await context.route('**/api/**',async route=>{
       const p=new URL(route.request().url()).pathname;
@@ -61,8 +60,7 @@ const test=base.extend({
     await use(state);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
-    await writeFile(info.outputPath('browser-health.json'),JSON.stringify(health,null,2));
-    expect(health).toEqual({errors:[],failedRequests:[],httpErrors:[]});
+    await writeHealth(info, health);
   },
 });
 test.use({ locale: 'en-GB' });

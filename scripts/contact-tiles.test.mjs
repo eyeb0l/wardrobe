@@ -69,19 +69,10 @@ test("hosted-style stores pair identity and bytes from one snapshot", async (t) 
 });
 
 async function cloud(t) {
-  const { PGlite } = await import("@electric-sql/pglite");
+  const { testDatabase } = await import("./test-helpers/cloud-fixtures.mjs");
   const { createCloudStore, CLOUD_ROOT } = await import("./cloud-store.mjs");
-  const pg = new PGlite();
-  t.after(() => pg.close());
   const queries = [];
-  const database = {
-    async query(text, values = []) { queries.push(text); return (await pg.query(text, values)).rows; },
-    async transaction(statements) { return pg.transaction(async (tx) => {
-      const results = [];
-      for (const { text, values = [] } of statements) results.push((await tx.query(text, values)).rows);
-      return results;
-    }); },
-  };
+  const { pg, database } = testDatabase(t, (text) => queries.push(text));
   const objects = new Map(), reads = [];
   let serial = 0;
   const blob = {

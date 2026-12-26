@@ -126,8 +126,7 @@ export const CLOUD_SCHEMA_SQL = [
     END IF;
     IF operation = 'rm' THEN
       IF source.kind = 'dir' AND NOT (args->>'recursive')::boolean THEN RAISE EXCEPTION 'EISDIR' USING ERRCODE = 'P0001'; END IF;
-      DELETE FROM wardrobe_files WHERE path = target OR (path COLLATE "C" >= target || '/' AND path COLLATE "C" < target || '0'
-        AND left(path, length(target) + 1) = target || '/');
+      DELETE FROM wardrobe_files WHERE path = target OR (path COLLATE "C" >= target || '/' AND path COLLATE "C" < target || '0');
       RETURN;
     END IF;
     IF operation NOT IN ('rename', 'copy', 'link') THEN RAISE EXCEPTION 'EINVAL' USING ERRCODE = 'P0001'; END IF;
@@ -153,11 +152,10 @@ export const CLOUD_SCHEMA_SQL = [
     IF source.kind = 'dir' AND left(dest, length(target) + 1) = target || '/' THEN RAISE EXCEPTION 'EINVAL' USING ERRCODE = 'P0001'; END IF;
     IF source.kind = 'dir' AND destination.kind = 'file' THEN RAISE EXCEPTION 'ENOTDIR' USING ERRCODE = 'P0001'; END IF;
     IF source.kind = 'file' AND destination.kind = 'dir' THEN RAISE EXCEPTION 'EISDIR' USING ERRCODE = 'P0001'; END IF;
-    IF destination.kind = 'dir' AND EXISTS (SELECT 1 FROM wardrobe_files WHERE path COLLATE "C" >= dest || '/' AND path COLLATE "C" < dest || '0' AND left(path, length(dest) + 1) = dest || '/') THEN RAISE EXCEPTION 'ENOTEMPTY' USING ERRCODE = 'P0001'; END IF;
+    IF destination.kind = 'dir' AND EXISTS (SELECT 1 FROM wardrobe_files WHERE path COLLATE "C" >= dest || '/' AND path COLLATE "C" < dest || '0') THEN RAISE EXCEPTION 'ENOTEMPTY' USING ERRCODE = 'P0001'; END IF;
     DELETE FROM wardrobe_files WHERE path = dest;
     UPDATE wardrobe_files SET path = dest || substring(path FROM length(target) + 1), updated_at = clock_timestamp()
-      WHERE path = target OR (path COLLATE "C" >= target || '/' AND path COLLATE "C" < target || '0'
-        AND left(path, length(target) + 1) = target || '/');
+      WHERE path = target OR (path COLLATE "C" >= target || '/' AND path COLLATE "C" < target || '0');
   END $$`,
   ...GC_SCHEMA_SQL,
 ];
@@ -574,7 +572,7 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
       if ((await rowFor(target, "kind")).kind !== "dir") throw error("ENOTDIR", target);
       const columns = options.withFileTypes ? "path, kind, size, updated_at" : "path";
       const rows = await db.query(`SELECT ${columns} FROM wardrobe_files WHERE path COLLATE "C" >= $1 || '/' AND path COLLATE "C" < $1 || '0'
-        AND left(path, length($1) + 1) = $1 || '/' AND strpos(substring(path FROM length($1) + 2), '/') = 0 ORDER BY path`, [target]);
+        AND strpos(substring(path FROM length($1) + 2), '/') = 0 ORDER BY path`, [target]);
       return rows.map((row) => options.withFileTypes ? { name: path.posix.basename(row.path), ...fileStat(row) } : path.posix.basename(row.path));
     },
     async containedFiles(directory, filenames) {

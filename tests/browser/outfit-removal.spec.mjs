@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
+import { healthOf, writeHealth } from './browser-health.mjs';
 
 // Uses the real local API, with synthetic files in the isolated data directory
 // the test server was started with, so removal is checked end to end on disk.
@@ -23,12 +24,11 @@ const collection = () => ({
 
 test('a saved look can be removed, browsed and restored, then renamed and its description edited', async ({ page, context }, info) => {
   const data = path.resolve(info.project.outputDir, 'fixture-data');
-  const health = { errors: [], failedRequests: [], httpErrors: [] };
-  page.on('pageerror', (error) => health.errors.push(error.message));
   // The only expected error response is the deliberate edit conflict below.
-  page.on('console', (message) => { if (message.type() === 'error' && !message.text().includes('409 (Conflict)')) health.errors.push(message.text()); });
-  page.on('requestfailed', (request) => { if (!request.failure()?.errorText.includes('ERR_ABORTED')) health.failedRequests.push(request.url()); });
-  page.on('response', (response) => { if (response.status() >= 400 && !(response.status() === 409 && response.url().endsWith('/morning/details'))) health.httpErrors.push(response.url()); });
+  const health = healthOf(page, {
+    allowConsole: m => m.text().includes('409 (Conflict)'),
+    allowHttp: r => r.status() === 409 && r.url().endsWith('/morning/details'),
+  });
   try {
     await mkdir(path.join(data, 'imported'), { recursive: true });
     await mkdir(path.join(data, 'outfit-images'), { recursive: true });
@@ -150,8 +150,7 @@ test('a saved look can be removed, browsed and restored, then renamed and its de
     await draft.getByRole('button', { name: 'Save changes' }).click();
     await expect(dialog.getByRole('heading', { name: 'Reconciled' })).toBeVisible();
     expect(JSON.parse(await readFile(path.join(data, 'outfits.json'), 'utf8')).outfits[0]).toMatchObject({ name: 'Reconciled', reason: 'From another device.' });
-    await writeFile(info.outputPath('browser-health.json'), JSON.stringify(health, null, 2));
-    expect(health).toEqual({ errors: [], failedRequests: [], httpErrors: [] });
+    await writeHealth(info, health);
   } finally {
     await rm(path.join(data, 'outfits.json'), { force: true });
     await rm(path.join(data, 'library.json'), { force: true });

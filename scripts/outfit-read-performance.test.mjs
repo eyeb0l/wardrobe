@@ -86,29 +86,34 @@ async function harness(t) {
   return { store, png, manifest, records, queries, reads, makePlugin, request, reset, job, writeJob, freshStore: () => createCloudStore({ database, blob }) };
 }
 
+// A route that consistently fails would match its own baseline, so pin statuses too.
+async function measure(h, actions, checkQueries = () => {}) {
+  const results = [];
+  for (const [url, options, status] of actions) {
+    h.reset();
+    const response = await h.request(url, options);
+    assert.equal(response.status, status, url);
+    assert.equal(h.reads.length, 0, 'conditional and metadata routes download no image bodies');
+    checkQueries();
+    results.push({ url, response, queries: h.queries.length });
+  }
+  return results;
+}
+
 test('accepted list, image 304 and accessory checks do not hydrate historical jobs', async t => {
   const h = await harness(t);
   const image = await h.request(`${API}/images/saved-look.png`);
   assert.equal(image.status, 200);
   const actions = [
-    [API, {}],
-    [`${API}/images/saved-look.png`, { headers: { 'if-none-match': image.headers.etag } }],
-    [`${API}/saved-look/accessories`, {}],
+    [API, {}, 200],
+    [`${API}/images/saved-look.png`, { headers: { 'if-none-match': image.headers.etag } }, 304],
+    [`${API}/saved-look/accessories`, {}, 200],
   ];
-  const baseline = [];
-  for (const [url, options] of actions) {
-    h.reset();
-    baseline.push({ response: await h.request(url, options), queries: h.queries.length });
-    assert.equal(h.reads.length, 0);
-  }
+  const baseline = await measure(h, actions);
   for (let index = 0; index < 25; index++) await h.writeJob(h.job());
-  for (const [index, [url, options]] of actions.entries()) {
-    h.reset();
-    assert.deepEqual(await h.request(url, options), baseline[index].response);
-    assert.equal(h.queries.length, baseline[index].queries, url);
-    assert.equal(h.reads.length, 0, 'conditional and metadata routes download no image bodies');
+  assert.deepEqual(await measure(h, actions, () => {
     assert.ok(h.queries.every(({ values }) => !values.some(value => typeof value === 'string' && value.includes('/outfit-jobs'))));
-  }
+  }), baseline);
   t.diagnostic(`Local database calls with 0 or 25 jobs: list=${baseline[0].queries}, original 304=${baseline[1].queries}, accessories=${baseline[2].queries}`);
 });
 
@@ -195,26 +200,17 @@ test('individual job polls and candidate 304s read only the fresh requested job'
   const image = await h.request(candidate, { plugin });
   assert.equal(image.status, 200);
   const actions = [
-    [`${API}/jobs/${target.id}`, { plugin }],
-    [candidate, { plugin, headers: { 'if-none-match': image.headers.etag } }],
+    [`${API}/jobs/${target.id}`, { plugin }, 200],
+    [candidate, { plugin, headers: { 'if-none-match': image.headers.etag } }, 304],
   ];
-  const baseline = [];
-  for (const [url, options] of actions) {
-    h.reset();
-    baseline.push({ response: await h.request(url, options), queries: h.queries.length });
-    assert.equal(h.reads.length, 0);
-  }
+  const baseline = await measure(h, actions);
   assert.ok(baseline[0].queries <= 3, 'an individual poll reads the manifest, contained metadata and requested job once');
   assert.ok(baseline[1].queries <= 5, 'a candidate 304 adds only its contained metadata and image identity');
   const unrelated = [];
   for (let index = 0; index < 25; index++) { const job = h.job(); unrelated.push(job.id); await h.writeJob(job); }
-  for (const [index, [url, options]] of actions.entries()) {
-    h.reset();
-    assert.deepEqual(await h.request(url, options), baseline[index].response);
-    assert.equal(h.queries.length, baseline[index].queries, url);
-    assert.equal(h.reads.length, 0);
+  assert.deepEqual(await measure(h, actions, () => {
     assert.ok(h.queries.every(({ values }) => !values.some(value => typeof value === 'string' && unrelated.some(id => value.includes(id)))));
-  }
+  }), baseline);
   await h.store.withLease(async () => {
     const file = `${CLOUD_ROOT}/outfit-jobs/${target.id}/candidate.png`;
     await h.store.rm(file);

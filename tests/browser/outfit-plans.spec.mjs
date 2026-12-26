@@ -1,17 +1,16 @@
 import { test as base, expect } from '@playwright/test';
-import { writeFile } from 'node:fs/promises';
 import { sharedWardrobeReply, wardrobeSeed } from './wardrobe-fixtures.mjs';
+import { healthOf, writeHealth } from './browser-health.mjs';
 
 const { initial, saved } = wardrobeSeed({ rust: 'laundry', scarf: null, variation: false, history: false });
 const test=base.extend({
   wardrobe:async({page,context},use,info)=>{
     const state={items:structuredClone(initial),outfits:structuredClone(saved),failWrite:false,failRead:false,conflict:false,plans:[],plansRevision:"initial",failCollection:false,planGate:null};
-    const health={errors:[],failedRequests:[],httpErrors:[]};
     const expectedStatus=(status,url)=>[409,503].includes(status)&&['/api/import/wardrobe','/api/import/wardrobe/availability','/api/outfits/plans','/api/outfits'].includes(new URL(url).pathname);
-    page.on('pageerror',e=>health.errors.push(e.message));
-    page.on('console',m=>{if(m.type()==='error'&&!(/409 \(Conflict\)|503 \(Service Unavailable\)/.test(m.text())&&['/api/import/wardrobe','/api/import/wardrobe/availability','/api/outfits/plans','/api/outfits'].includes(new URL(m.location().url||'http://test').pathname)))health.errors.push(m.text());});
-    page.on('requestfailed',r=>{if(!r.failure()?.errorText.includes('ERR_ABORTED'))health.failedRequests.push(r.url());});
-    page.on('response',r=>{if(r.status()>=400&&!expectedStatus(r.status(),r.url()))health.httpErrors.push(r.url());});
+    const health = healthOf(page, {
+      allowConsole: m => /409 \(Conflict\)|503 \(Service Unavailable\)/.test(m.text())&&['/api/import/wardrobe','/api/import/wardrobe/availability','/api/outfits/plans','/api/outfits'].includes(new URL(m.location().url||'http://test').pathname),
+      allowHttp: r => expectedStatus(r.status(),r.url()),
+    });
     await page.clock.setFixedTime(new Date('2026-10-22T12:00:00Z'));
     await context.setExtraHTTPHeaders({'Accept-Language':'en-GB'});
     await context.addInitScript(()=>localStorage.setItem('wardrobe:welcome:v1','complete'));
@@ -38,8 +37,7 @@ const test=base.extend({
     await use(state);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
-    await writeFile(info.outputPath('browser-health.json'),JSON.stringify(health,null,2));
-    expect(health).toEqual({errors:[],failedRequests:[],httpErrors:[]});
+    await writeHealth(info, health);
   },
 });
 

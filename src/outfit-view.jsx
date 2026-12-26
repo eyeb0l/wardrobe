@@ -551,48 +551,31 @@ export function OutfitView({ collection, items, itemsById, wardrobeLoading = fal
       }
     } finally { busy.current = false; if (mounted.current) setBusyKey(""); }
   };
-  const removeOutfit = async (outfit) => {
+  const changeRemoval = async (outfit, action) => {
     if (busy.current) return;
     busy.current = true;
-    setBusyKey(`remove-${outfit.id}`); setActionError(""); setActivityNotice(null); setRemovedNotice("");
+    setBusyKey(`${action}-${outfit.id}`); setActionError(""); setActivityNotice(null); setRemovedNotice("");
     collection.resource.invalidate();
     try {
-      const saved = await request(`${API}/${encodeURIComponent(outfit.id)}/remove`, { method: "POST", body: "{}" });
-      if (saved.id !== outfit.id || !saved.outfit || !Array.isArray(saved.plans) || typeof saved.plansRevision !== "string" || !Array.isArray(saved.garmentWears)) {
-        throw new Error("The outfit removal could not be read. Please refresh and try again.");
-      }
+      const saved = await request(`${API}/${encodeURIComponent(outfit.id)}/${action}`, { method: "POST", body: "{}" });
+      const readable = Array.isArray(saved.garmentWears) && (action === "remove"
+        ? saved.id === outfit.id && saved.outfit && Array.isArray(saved.plans) && typeof saved.plansRevision === "string"
+        : saved.outfit?.id);
+      if (!readable) throw new Error(`The ${action === "remove" ? "outfit removal" : "restored look"} could not be read. Please refresh and try again.`);
       if (!mounted.current) return;
       collection.resource.invalidate(); resources.current.config.invalidate();
-      setOutfits(current => current.filter(item => item.id !== saved.id));
-      setRemovedOutfits(current => [saved.outfit, ...current.filter(item => item.id !== saved.id)]);
-      setPlans(saved.plans); setPlansRevision(saved.plansRevision); collection.setGarmentWears(saved.garmentWears);
-      setRemovedNotice(`${outfit.name} was removed from your collection.`);
-      if (isActive.current) { setModal(null); refreshConfig(); }
-    } catch (error) {
-      if (mounted.current) {
-        setActionError(uiErrorMessage(error));
-        collection.resource.invalidate();
-        await refreshCollection().catch(() => {});
-      }
-    } finally { busy.current = false; if (mounted.current) setBusyKey(""); }
-  };
-  const restoreOutfit = async (outfit) => {
-    if (busy.current) return;
-    busy.current = true;
-    setBusyKey(`restore-${outfit.id}`); setActionError(""); setActivityNotice(null); setRemovedNotice("");
-    collection.resource.invalidate();
-    try {
-      const saved = await request(`${API}/${encodeURIComponent(outfit.id)}/restore`, { method: "POST", body: "{}" });
-      if (!saved.outfit?.id || !Array.isArray(saved.garmentWears)) {
-        throw new Error("The restored look could not be read. Please refresh and try again.");
-      }
-      if (!mounted.current) return;
-      collection.resource.invalidate(); resources.current.config.invalidate();
-      setRemovedOutfits(current => current.filter(item => item.id !== saved.outfit.id));
-      setOutfits(current => [...current.filter(item => item.id !== saved.outfit.id), saved.outfit]);
       collection.setGarmentWears(saved.garmentWears);
-      setActivityNotice({ outfitId: saved.outfit.id, text: "Restored to your collection." });
-      if (isActive.current) { setModal({ type: "outfit", id: saved.outfit.id }); refreshConfig(); }
+      if (action === "remove") {
+        setOutfits(current => current.filter(item => item.id !== saved.id));
+        setRemovedOutfits(current => [saved.outfit, ...current.filter(item => item.id !== saved.id)]);
+        setPlans(saved.plans); setPlansRevision(saved.plansRevision);
+        setRemovedNotice(`${outfit.name} was removed from your collection.`);
+      } else {
+        setRemovedOutfits(current => current.filter(item => item.id !== saved.outfit.id));
+        setOutfits(current => [...current.filter(item => item.id !== saved.outfit.id), saved.outfit]);
+        setActivityNotice({ outfitId: saved.outfit.id, text: "Restored to your collection." });
+      }
+      if (isActive.current) { setModal(action === "remove" ? null : { type: "outfit", id: saved.outfit.id }); refreshConfig(); }
     } catch (error) {
       if (mounted.current) {
         setActionError(uiErrorMessage(error));
@@ -744,8 +727,8 @@ export function OutfitView({ collection, items, itemsById, wardrobeLoading = fal
     {active && modal?.type === "plan" ? <OutfitModal className="outfit-plan-modal" title={modal.date === planningDays[0] ? "Plan for today" : "Plan for tomorrow"} onClose={closeModal}><PlanChooser key={`${modal.date}-${modal.id || ''}-${modal.fromDate || ''}`} date={modal.date} fromDate={modal.fromDate} initialId={modal.id} plans={plans} outfits={outfits} itemsById={itemsById} days={planningDays} busy={!!busyKey || availabilityBusy} unavailable={planUnavailable} error={actionError} onRefresh={refreshPlans} onSave={body => savePlan(body, modal)} weather={weather} /></OutfitModal> : null}
     {active && modal?.type === "weather-location" ? <OutfitModal className="outfit-plan-modal" title={weather.location ? "Weather location" : "Add weather"} onClose={closeModal}><WeatherLocationForm weather={weather} onDone={closeModal} /></OutfitModal> : null}
     {active && modal?.type === "weather-backfill" ? <OutfitModal className="outfit-plan-modal" title="Add weather details" onClose={() => { closeModal(); void recoverWeather(); }}><WeatherBackfill outfits={outfits} hasApiKey={!!config?.hasApiKey} onSaved={saveWeather} /></OutfitModal> : null}
-    {active && selectedOutfit ? <OutfitModal title={selectedOutfit.name} onClose={closeModal}><OutfitDetails outfit={selectedOutfit} itemsById={itemsById} visible={visible} activity={<><EditOutfitDetails key={`edit-${selectedOutfit.id}`} outfit={selectedOutfit} busy={!!busyKey || availabilityBusy} onSave={saveDetails} /><OutfitActivity key={selectedOutfit.id} outfit={selectedOutfit} itemsById={itemsById} busy={!!busyKey || availabilityBusy} error={actionError} notice={activityNotice} onChange={changeActivity} onAvailabilityChange={onAvailabilityChange} wardrobeError={wardrobeError} onRefreshWardrobe={onRefreshWardrobe}><div className="outfit-variation-actions">{planningDays.map((date, index) => <button key={date} type="button" className="outfit-secondary" disabled={!!busyKey || availabilityBusy || !!planUnavailable} onClick={() => openPlan(date, selectedOutfit.id)}>Plan for {index ? "tomorrow" : "today"}</button>)}<button type="button" className="outfit-secondary" disabled={!!busyKey} onClick={() => openVariation(selectedOutfit)}>Change one piece</button>{selectedOutfit.imageKind === "cutouts" && selectedOutfit.variationOf ? <button type="button" className="outfit-secondary" disabled={!!busyKey} onClick={() => openPhoto(selectedOutfit)}>{jobs.some(job => job.targetOutfitId === selectedOutfit.id && needsAttention(job)) ? "View photo progress" : "Create modelled photo"}</button> : null}</div></OutfitActivity><OutfitWeather key={`weather-${selectedOutfit.id}`} outfit={selectedOutfit} weather={weather} hasApiKey={!!config?.hasApiKey} disabled={!!busyKey || !!loadError} onSaved={saveWeather} onConflict={recoverWeather} /><RemoveOutfit key={`remove-${selectedOutfit.id}`} outfit={selectedOutfit} plannedDates={plans.filter(plan => plan.outfitId === selectedOutfit.id).map(plan => plan.date)} busy={!!busyKey || availabilityBusy} removing={busyKey === `remove-${selectedOutfit.id}`} onRemove={removeOutfit} /></>}>{discoveryConfig?.ready && selectedOutfit.imageKind !== "cutouts" ? <OwnedItemSwaps key={selectedOutfit.id} outfit={selectedOutfit} itemsById={itemsById} fingerprint={fingerprint} active={visible} onSelect={swap => openVariation(selectedOutfit, swap)} /> : null}</OutfitDetails></OutfitModal> : null}
-    {active && selectedRemoved ? <OutfitModal title={selectedRemoved.name} onClose={closeModal}><OutfitDetails outfit={selectedRemoved} itemsById={itemsById} visible={visible} showAccessories={false} activity={<RestoreOutfit outfit={selectedRemoved} busy={!!busyKey} restoring={busyKey === `restore-${selectedRemoved.id}`} error={actionError} onRestore={restoreOutfit} />} /></OutfitModal> : null}
+    {active && selectedOutfit ? <OutfitModal title={selectedOutfit.name} onClose={closeModal}><OutfitDetails outfit={selectedOutfit} itemsById={itemsById} visible={visible} activity={<><EditOutfitDetails key={`edit-${selectedOutfit.id}`} outfit={selectedOutfit} busy={!!busyKey || availabilityBusy} onSave={saveDetails} /><OutfitActivity key={selectedOutfit.id} outfit={selectedOutfit} itemsById={itemsById} busy={!!busyKey || availabilityBusy} error={actionError} notice={activityNotice} onChange={changeActivity} onAvailabilityChange={onAvailabilityChange} wardrobeError={wardrobeError} onRefreshWardrobe={onRefreshWardrobe}><div className="outfit-variation-actions">{planningDays.map((date, index) => <button key={date} type="button" className="outfit-secondary" disabled={!!busyKey || availabilityBusy || !!planUnavailable} onClick={() => openPlan(date, selectedOutfit.id)}>Plan for {index ? "tomorrow" : "today"}</button>)}<button type="button" className="outfit-secondary" disabled={!!busyKey} onClick={() => openVariation(selectedOutfit)}>Change one piece</button>{selectedOutfit.imageKind === "cutouts" && selectedOutfit.variationOf ? <button type="button" className="outfit-secondary" disabled={!!busyKey} onClick={() => openPhoto(selectedOutfit)}>{jobs.some(job => job.targetOutfitId === selectedOutfit.id && needsAttention(job)) ? "View photo progress" : "Create modelled photo"}</button> : null}</div></OutfitActivity><OutfitWeather key={`weather-${selectedOutfit.id}`} outfit={selectedOutfit} weather={weather} hasApiKey={!!config?.hasApiKey} disabled={!!busyKey || !!loadError} onSaved={saveWeather} onConflict={recoverWeather} /><RemoveOutfit key={`remove-${selectedOutfit.id}`} outfit={selectedOutfit} plannedDates={plans.filter(plan => plan.outfitId === selectedOutfit.id).map(plan => plan.date)} busy={!!busyKey || availabilityBusy} removing={busyKey === `remove-${selectedOutfit.id}`} onRemove={saved => changeRemoval(saved, "remove")} /></>}>{discoveryConfig?.ready && selectedOutfit.imageKind !== "cutouts" ? <OwnedItemSwaps key={selectedOutfit.id} outfit={selectedOutfit} itemsById={itemsById} fingerprint={fingerprint} active={visible} onSelect={swap => openVariation(selectedOutfit, swap)} /> : null}</OutfitDetails></OutfitModal> : null}
+    {active && selectedRemoved ? <OutfitModal title={selectedRemoved.name} onClose={closeModal}><OutfitDetails outfit={selectedRemoved} itemsById={itemsById} visible={visible} showAccessories={false} activity={<RestoreOutfit outfit={selectedRemoved} busy={!!busyKey} restoring={busyKey === `restore-${selectedRemoved.id}`} error={actionError} onRestore={saved => changeRemoval(saved, "restore")} />} /></OutfitModal> : null}
     {active && modal?.type === "variation" ? <OutfitModal title="Change one piece" onClose={closeModal}><OutfitVariation outfit={modal.source} itemsById={itemsById} initialSwap={modal.initialSwap} busy={!!busyKey} error={actionError} onSave={saveVariation} onCancel={() => { setActionError(""); setModal({ type: "outfit", id: modal.source.id }); }} /></OutfitModal> : null}
     {active && photoOutfit ? <OutfitModal title="Create modelled photo" className="outfit-generate-modal" onClose={closeModal}>{!config && refreshingConfig ? <p role="status">Loading generation settings…</p> : <GenerateForm key={photoOutfit.id} config={config} configError={configError} refreshing={refreshingConfig} onRefresh={refreshConfig} busy={!!busyKey} error={actionError} itemsById={itemsById} photoOutfit={photoOutfit} onSubmit={body => mutate("photo", `${API}/${encodeURIComponent(photoOutfit.id)}/photo`, body, job => { if (isActive.current) setModal({ type: "job", id: job.id }); })} />}</OutfitModal> : null}
     {active && selectedJob ? <OutfitModal title={selectedJob.targetOutfitId ? "Modelled photo" : `${selectedJob.count} outfit ${selectedJob.count === 1 ? "idea" : "ideas"}`} className="outfit-review-modal" onClose={closeModal}><ReviewJob key={selectedJob.id} job={selectedJob} itemsById={itemsById} busy={!!busyKey} error={actionError} onAction={outfitAction} onRetryJob={retryJob} visible={visible} imageChecksReady={config?.imageChecks?.ready} /></OutfitModal> : null}

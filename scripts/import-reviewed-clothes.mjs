@@ -9,10 +9,10 @@ import { acquireOutfitStoreLock } from './outfit-store-lock.mjs';
 import { atomicJson, publishImage } from './outfit-storage.mjs';
 import { withStorage } from './storage-fs.mjs';
 import { skillStorage, parseSkillArgs } from './skill-storage.mjs';
-import { resetOrderOnCategoryChange } from '../shared/wardrobe-order.mjs';
+import { resetOrderOnCategoryChange, WARDROBE_PARTS } from '../shared/wardrobe-order.mjs';
 import { editableFields } from './wardrobe-library.mjs';
 
-const PARTS = new Set(["upperbody", "dresses", "wholebody_up", "lowerbody", "accessories_up", "shoes"]);
+const PARTS = new Set(WARDROBE_PARTS);
 const HEX = /^#[0-9a-f]{6}$/i;
 
 function safeSlug(value) {

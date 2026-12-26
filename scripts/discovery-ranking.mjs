@@ -14,25 +14,32 @@ export function promoteDiscoveryBatch(rankings) {
   return ordered.filter((row, index) => index < 3 || row.match >= cutoff - .05).slice(0, 6);
 }
 
-// Each request sees just one candidate and its own visual evidence. Preserve
-// the evaluated absolute rubric, the shared two-request bound and one deadline.
-export async function rankDiscovery({ candidates, scoreBatch, ensureActive = () => {} }) {
-  const pool = canonicalDiscoveryCandidates(candidates), results = new Array(pool.length);
+// Score every group in order with two workers. The first failure stops further
+// paid requests, and `ensureActive` lets one in flight notice it.
+export async function scoreGroups(groups, scoreBatch, ensureActive, phase) {
+  const results = new Array(groups.length);
   let next = 0, failure;
   const check = () => { ensureActive(); if (failure) throw failure; };
   const worker = async () => {
-    while (!failure && next < pool.length) {
+    while (!failure && next < groups.length) {
       const index = next++;
       try {
         check();
-        results[index] = await scoreBatch([pool[index]], { phase: "absolute", ensureActive: check });
-        check();
+        results[index] = await scoreBatch(groups[index], { phase, ensureActive: check });
       } catch (error) { failure ||= error; }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(2, pool.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(2, groups.length) }, worker));
   if (failure) throw failure;
   check();
+  return results;
+}
+
+// Each request sees just one candidate and its own visual evidence. Preserve
+// the evaluated absolute rubric, the shared two-request bound and one deadline.
+export async function rankDiscovery({ candidates, scoreBatch, ensureActive = () => {} }) {
+  const groups = canonicalDiscoveryCandidates(candidates).map(candidate => [candidate]);
+  const results = await scoreGroups(groups, scoreBatch, ensureActive, "absolute");
   const rankings = results.flatMap(result => result.rankings);
   return { rankings, scoringMethod: "absolute", candidateRequests: results.length,
     unknownCount: rankings.filter(row => row.evidence === "unknown").length,
@@ -60,21 +67,7 @@ export async function rankBatchedDiscovery({ candidates, scoreBatch, ensureActiv
   const unknownIds = new Set();
   const scoreRound = async (pool, phase, preset) => {
     const batches = phase === "final" ? discoveryBatches(canonicalDiscoveryCandidates(pool)) : preset || discoveryBatches(pool);
-    const results = new Array(batches.length);
-    let next = 0, failure;
-    const check = () => { ensureActive(); if (failure) throw failure; };
-    const worker = async () => {
-      while (!failure && next < batches.length) {
-        const index = next++;
-        try {
-          check();
-          results[index] = await scoreBatch(batches[index], { phase, ensureActive: check });
-        } catch (error) { failure ||= error; }
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(2, batches.length) }, worker));
-    if (failure) throw failure;
-    check();
+    const results = await scoreGroups(batches, scoreBatch, ensureActive, phase);
     for (const result of results) {
       inputTokens = inputTokens === null || result.inputTokens === null ? null : inputTokens + result.inputTokens;
       cached &&= result.cached;

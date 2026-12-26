@@ -2,29 +2,17 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { registerHooks } from "node:module";
 import test from "node:test";
-import { PGlite } from "@electric-sql/pglite";
 import { CLOUD_ROOT, createCloudStore } from "./cloud-store.mjs";
 import { currentStorage, readFile, withStorage } from "./storage-fs.mjs";
 import { createTask } from "../server/task-store.mjs";
+import { testDatabase } from "./test-helpers/cloud-fixtures.mjs";
 
 test("default task workers reuse bounded image bytes while paths, leases and injected clients stay fresh", async (t) => {
   t.mock.method(globalThis, "fetch", async () => assert.fail("Worker cache tests must never contact external services"));
-  const pg = new PGlite();
-  t.after(() => pg.close());
   const tokens = [];
-  const database = {
-    async query(sql, values = []) {
-      if (sql.startsWith("UPDATE wardrobe_storage_lease SET token = $1::uuid")) tokens.push(values[0]);
-      return (await pg.query(sql, values)).rows;
-    },
-    transaction(statements) {
-      return pg.transaction(async (transaction) => {
-        const results = [];
-        for (const { text, values = [] } of statements) results.push((await transaction.query(text, values)).rows);
-        return results;
-      });
-    },
-  };
+  const { database } = testDatabase(t, (sql, values) => {
+    if (sql.startsWith("UPDATE wardrobe_storage_lease SET token = $1::uuid")) tokens.push(values[0]);
+  });
   const blobs = new Map();
   let downloads = 0;
   const blob = {

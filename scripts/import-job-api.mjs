@@ -5,7 +5,7 @@ import { CHROMA_CLEANUP_RECIPE } from "../shared/chroma-cleanup.mjs";
 import { inspectProductBackground, applyProductMask } from "./product-cutout.mjs";
 import { generationAttempt, finishGenerationAttempt, garmentTelemetry, manualTelemetry } from "./generation-telemetry.mjs";
 import { readLibrary, withLibraryLock, publicLibraryItem, saveLibraryEdit, deleteLibraryItem, completeDeletedImportCleanup, migrateLibraryEdits, reorderLibrary, setLibraryAvailability, editableFields } from './wardrobe-library.mjs';
-import { resetOrderOnCategoryChange } from '../shared/wardrobe-order.mjs';
+import { resetOrderOnCategoryChange, WARDROBE_PARTS } from '../shared/wardrobe-order.mjs';
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, readFile, readdir, realpath, rm, stat, writeFile, containedFiles } from "./storage-fs.mjs";
 import { decisionsConfig, hashEvidence } from "./decisions.mjs";
@@ -24,13 +24,13 @@ import { buildModeledMarkupPrompt, buildModeledPhotoPrompt, buildModeledSettingP
 import { importWebsiteProduct } from "./website-import.mjs";
 import { isDetectionRetryRunning } from "../shared/detection-retry.mjs";
 import { atomicJson as sharedAtomicJson, atomicFile, publishImage } from "./outfit-storage.mjs";
-import { assertSameOriginMutation } from "./request-guards.mjs";
+import { assertSameOriginMutation, readRequestText } from "./request-guards.mjs";
 import { CARE_SCAN_BODY_BYTES, scanCareLabel } from "./care-label-scan.mjs";
 
 const API_ROOT = "/api/import/jobs";
 const ASSET_ROOT = "/api/import/assets";
 const LIBRARY_ASSET_ROOT = "/api/import/library";
-const PARTS = new Set(["upperbody", "dresses", "wholebody_up", "lowerbody", "accessories_up", "shoes"]);
+const PARTS = new Set(WARDROBE_PARTS);
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 const DEFAULT_VISION_MODEL = "gpt-6-luna";
 // Detection has its own setting: GPT-6.1 Terra measured clearly better than Luna on
@@ -55,18 +55,12 @@ For each item, supply a concise descriptive name, an estimated primary six-digit
 Use a tight bounding box enclosing all visible parts of that item, not the entire person. Coordinates are integers normalized to 0-1000 independently across the image width and height. x and y are the top-left corner; width and height are extents, not bottom-right coordinates. Keep x + width <= 1000 and y + height <= 1000. Do not expand the box to guess off-image or fully hidden parts.`;
 
 async function body(req, limit = 25 * 1024 * 1024, requireJson = false) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > limit) throw Object.assign(new Error("Request body too large"), { status: 413 });
-    chunks.push(chunk);
-  }
-  if (!chunks.length) return {};
+  const text = await readRequestText(req, limit, "Request body too large");
+  if (!text) return {};
   if (requireJson && !/^application\/json(?:\s*;|$)/i.test(req.headers?.["content-type"] || "")) {
     throw Object.assign(new Error("Expected an application/json request body"), { status: 415 });
   }
-  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+  try { return JSON.parse(text); }
   catch { throw Object.assign(new Error("Expected a JSON request body"), { status: 400 }); }
 }
 

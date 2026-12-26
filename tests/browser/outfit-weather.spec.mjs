@@ -1,6 +1,6 @@
 import { test as base, expect } from '@playwright/test';
-import { writeFile } from 'node:fs/promises';
 import sharp from 'sharp';
+import { healthOf, writeHealth } from './browser-health.mjs';
 
 const artwork = async (color, index) => `data:image/png;base64,${(await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><rect width="400" height="400" fill="#eee8de"/><path d="${index % 2 ? 'M140 65 H260 L285 345 H220 L200 165 L180 345 H115Z' : 'M135 70 L175 55 Q200 82 225 55 L265 70 L320 150 L280 180 L255 150 L260 330 H140 L145 150 L120 180 L80 150Z'}" fill="${color}"/></svg>`)).png().toBuffer()).toString('base64')}`;
 const colours = ['#35495a', '#c5b79a', '#827455', '#a76e58', '#5b4d6b', '#2f3e36', '#b48a6a', '#7a8792'];
@@ -31,12 +31,11 @@ const cors = { 'access-control-allow-origin': '*' };
 const test = base.extend({
   wardrobe: async ({ page, context }, use, info) => {
     const state = { items: structuredClone(pieces), outfits: structuredClone(saved), plans: [], plansRevision: 'initial', hasApiKey: false, forecastRequests: [], geocodeRequests: [], weatherPosts: [], estimates: [], failForecast: 0, failEstimate: 0, expected: [] };
-    const health = { errors: [], failedRequests: [], httpErrors: [] };
     const expectedUrl = url => state.expected.some(pattern => pattern.test(url));
-    page.on('pageerror', error => health.errors.push(error.message));
-    page.on('console', message => { if (message.type() === 'error' && !expectedUrl(message.location().url || '') && !state.expected.some(pattern => pattern.test(message.text()))) health.errors.push(message.text()); });
-    page.on('requestfailed', request => { if (!request.failure()?.errorText.includes('ERR_ABORTED')) health.failedRequests.push(request.url()); });
-    page.on('response', response => { if (response.status() >= 400 && !expectedUrl(response.url())) health.httpErrors.push(response.url()); });
+    const health = healthOf(page, {
+      allowConsole: m => expectedUrl(m.location().url || '') || state.expected.some(pattern => pattern.test(m.text())),
+      allowHttp: r => expectedUrl(r.url()),
+    });
     await page.clock.setFixedTime(new Date('2026-10-22T12:00:00Z'));
     await context.setExtraHTTPHeaders({ 'Accept-Language': 'en-GB' });
     await context.addInitScript(() => localStorage.setItem('wardrobe:welcome:v1', 'complete'));
@@ -105,8 +104,7 @@ const test = base.extend({
     await use(state);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    await writeFile(info.outputPath('browser-health.json'), JSON.stringify(health, null, 2));
-    expect(health).toEqual({ errors: [], failedRequests: [], httpErrors: [] });
+    await writeHealth(info, health);
   },
 });
 

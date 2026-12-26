@@ -1,4 +1,12 @@
-const categories = ['upperbody', 'dresses', 'wholebody_up', 'lowerbody', 'accessories_up', 'shoes'];
+export const WARDROBE_CATEGORIES = [
+  { id: 'upperbody', label: 'Tops', singular: 'Top' },
+  { id: 'dresses', label: 'Dresses', singular: 'Dress' },
+  { id: 'wholebody_up', label: 'Jackets', singular: 'Jacket' },
+  { id: 'lowerbody', label: 'Bottoms', singular: 'Bottom' },
+  { id: 'accessories_up', label: 'Accessories', singular: 'Accessory' },
+  { id: 'shoes', label: 'Shoes', singular: 'Shoes' },
+];
+export const WARDROBE_PARTS = WARDROBE_CATEGORIES.map(category => category.id);
 
 // Saved positions belong to a category. Apply this after resolving all metadata
 // overrides so unchanged categories retain their order across every writer.
@@ -9,7 +17,7 @@ export function resetOrderOnCategoryChange(previous, next) {
 }
 
 export function compareWardrobeItems(a, b) {
-  const category = part => categories.includes(part) ? categories.indexOf(part) : categories.length;
+  const category = part => WARDROBE_PARTS.includes(part) ? WARDROBE_PARTS.indexOf(part) : WARDROBE_PARTS.length;
   const group = category(a.part) - category(b.part) || (a.part === b.part ? 0 : String(a.part).localeCompare(String(b.part)));
   if (group) return group;
   const rank = item => Number.isSafeInteger(item.sortOrder) && item.sortOrder >= 0 ? item.sortOrder : Number.MAX_SAFE_INTEGER;
