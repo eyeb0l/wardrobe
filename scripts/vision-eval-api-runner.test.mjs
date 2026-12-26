@@ -119,14 +119,38 @@ test('unreconciled usage bounds remain included when admitting the next block', 
   const result = await runEvaluation({ ...options, run: true, transport: mocks(() => assert.fail('overspend')) });
   assert.equal(result.stopped, 'budget_before_matched_block');
 });
-test('local images are frozen bytes, remote URLs and tool inputs rejected', async t => {
+test('local images are frozen bytes, remote URLs, file IDs and tool inputs rejected', async t => {
   const options = await setup(t); const baseDir = path.dirname(options.manifestPath);
   await writeFile(path.join(baseDir, 'neutral.jpg'), Buffer.from('image-bytes'));
   const item = await materializeImages({ type: 'input_image', image_path: 'neutral.jpg', detail: 'high' }, baseDir);
   assert.equal(item.image_url, 'data:image/jpeg;base64,aW1hZ2UtYnl0ZXM='); assert.equal(item.detail, 'high'); assert.equal(item.image_path, undefined);
   await assert.rejects(materializeImages({ type: 'input_image', image_url: 'https://example.com/image.jpg' }, baseDir), /Freeze images/);
+  await assert.rejects(materializeImages({ type: 'input_image', file_id: 'file_123' }, baseDir), /file IDs/);
+  await assert.rejects(materializeImages({ type: 'input_image', image_url: 'data:image/png;base64,aW1hZ2UtYnl0ZXM=', file_id: 'file_123' }, baseDir), /file IDs/);
+  await assert.rejects(materializeImages({ type: 'input_image', image_path: 'neutral.jpg', file_id: 'file_123' }, baseDir), /file IDs/);
+  await assert.rejects(materializeImages({ type: 'input_image', image_path: 'neutral.jpg', image_url: 'data:image/png;base64,aW1hZ2UtYnl0ZXM=' }, baseDir), /one source/);
+  await assert.rejects(materializeImages({ type: 'input_image' }, baseDir), /one source/);
+  const inlineWithFileId = fixture({ request: { model: 'gpt-5.6-luna', input: [{ role: 'user', content: [{ type: 'input_image', image_url: 'data:image/png;base64,aW1hZ2UtYnl0ZXM=', file_id: 'file_123' }] }] } });
+  await assert.rejects(buildSchedule({ manifest: { cases: [inlineWithFileId], outputCaps: { detection: 1000 } }, baseDir, phase: 'screen', configNames: ['luna-medium'], caseIds: ['case-1'], repeats: 1 }), /file IDs/);
   const c = fixture(); c.request.tools = [{ type: 'web_search' }];
   await assert.rejects(buildSchedule({ manifest: { cases: [c], outputCaps: { detection: 1000 } }, baseDir, phase: 'screen', configNames: ['luna-medium'], caseIds: ['case-1'], repeats: 1 }), /Unsupported production request field/);
+});
+
+test('inherited prototype names are rejected by the config allowlist before schedule creation or token counting', async t => {
+  const options = await setup(t);
+  const manifest = { cases: [fixture()], outputCaps: { detection: 1000 } };
+  for (const bad of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__', null, 123]) {
+    await assert.rejects(buildSchedule({ manifest, baseDir: '.', phase: 'calibration', configNames: [bad], caseIds: ['case-1'], repeats: 1 }), /Invalid or duplicate configs/);
+  }
+  const ok = await buildSchedule({ manifest, baseDir: '.', phase: 'calibration', configNames: ['luna-medium'], caseIds: ['case-1'], repeats: 1 });
+  assert.equal(ok.items[0].payload.model, 'gpt-5.6-luna');
+  assert.equal(ok.items[0].payload.reasoning.effort, 'medium');
+
+  let counts = 0, creates = 0;
+  const transport = mocks(async () => { creates++; return completed(); }, async () => { counts++; return { httpStatus: 200, body: { input_tokens: 1000 } }; });
+  await assert.rejects(runEvaluation({ ...options, configNames: ['constructor'], run: true, transport }), /Invalid or duplicate configs/);
+  assert.equal(counts, 0); assert.equal(creates, 0);
+  await assert.rejects(readFile(path.join(options.ledgerDir, 'calibration-schedule.json'), 'utf8'), { code: 'ENOENT' });
 });
 test('transport uses exact official endpoints, no retry and no generation-only counting fields', async () => {
   const calls = [];

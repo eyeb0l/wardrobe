@@ -48,7 +48,11 @@ function isolateEnv(t) {
 
 async function harness(t, { env = {}, timeoutMs, seed = true, edit, analysis, beforePaidCall } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "wardrobe-outfits-test-"));
-  t.after(async () => { await plugin?.closeBundle(); await rm(root, { recursive: true, force: true }); });
+  let plugin, handler;
+  t.after(async () => {
+    try { await plugin?.closeBundle(); }
+    finally { await rm(root, { recursive: true, force: true }); }
+  });
   isolateEnv(t);
   const dataDir = path.join(root, "custom-data");
   await mkdir(path.join(dataDir, "imported"), { recursive: true });
@@ -106,7 +110,7 @@ async function harness(t, { env = {}, timeoutMs, seed = true, edit, analysis, be
     return Response.json({ data: [{ b64_json: output.toString("base64") }] });
   };
   const settings = { OPENAI_API_KEY: "outfit-test-key", OPENAI_API_BASE_URL: "https://outfit-test.invalid/v1/", WARDROBE_DATA_DIR: "custom-data", WARDROBE_MODEL_REFERENCE: "identity.png", ...env };
-  let plugin, handler;
+  if (settings.OPENAI_API_KEY === "") settings.OPENAI_API_KEY = " ";
   function middleware(instance) {
     let result;
     instance.configureServer({ middlewares: { use(value) { result = value; } } });
@@ -131,7 +135,7 @@ async function harness(t, { env = {}, timeoutMs, seed = true, edit, analysis, be
     Object.assign(req, { method, url, headers: { host: "localhost:5173", ...headers } });
     let result;
     const responseHeaders = {};
-    const res = { statusCode: 200, setHeader(name, value) { responseHeaders[name.toLowerCase()] = value; }, end(value) { result = Buffer.isBuffer(value) ? value : JSON.parse(value); } };
+    const res = { statusCode: 200, setHeader(name, value) { responseHeaders[name.toLowerCase()] = value; }, end(value) { result = typeof value === "string" ? JSON.parse(value) : value; } };
     await target(req, res, () => { res.statusCode = 404; result = { error: "Not found" }; });
     if (expectedStatus === null) return { status: res.statusCode, result, headers: responseHeaders };
     assert.equal(res.statusCode, expectedStatus, JSON.stringify(result));

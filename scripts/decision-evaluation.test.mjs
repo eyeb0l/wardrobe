@@ -204,3 +204,27 @@ test("CLI help and strict arguments do not perform live work", () => {
   assert.equal(child.status, 0); assert.match(child.stdout, /offline by default/); assert.equal(child.stderr, "");
   assert.ok(validateEvaluationManifest(evaluationTemplate()).cases.every(item => !item.ready));
 });
+
+test("a case named constructor plans, dispatches once, evaluates and never replays", async t => {
+  const h = await fixture(t, [caseRecord("constructor", { kind: "preflight", expected: { complete: "clear", isolated: "clear", detail: "clear" },
+    evidence: [{ label: "source", file: "images/result.png" }, { label: "target", file: "images/garment.png" }], metadata: { category: "upperbody", name: "Blue blouse" } })]);
+  let calls = 0;
+  const fetch = async (_, init) => { calls++; return Response.json(responseFor(JSON.parse(init.body))); };
+  const plan = await runDecisionEvaluation({ ...h, fetch: async () => assert.fail("Offline plan must not call provider") });
+  assert.equal(plan.dryRun, true); assert.equal(plan.plannedCalls, 1); assert.equal(plan.pendingCalls, 1);
+  assert.equal(plan.calibration.find(item => item.threshold === .75).cases[0].status, "pending");
+  const parsedPendingLedger = JSON.parse(await readFile(plan.ledgerPath, "utf8"));
+  assert.equal(summarizeDecisionEvaluation(parsedPendingLedger).calibration.find(item => item.threshold === .75).cases[0].status, "pending");
+
+  const live = await runDecisionEvaluation({ ...h, run: true, maxCalls: 1, fetch });
+  assert.equal(calls, 1); assert.equal(live.newProviderCalls, 1); assert.equal(live.plannedCalls, 1); assert.equal(live.pendingCalls, 0);
+  assert.equal(live.calibration.find(item => item.threshold === .75).evaluatedCases, 1);
+  assert.equal(live.calibration.find(item => item.threshold === .75).cases[0].status, "evaluated");
+
+  const replayed = await runDecisionEvaluation({ ...h, run: true, maxCalls: 1, fetch });
+  assert.equal(calls, 1); assert.equal(replayed.newProviderCalls, 0); assert.equal(replayed.pendingCalls, 0);
+  assert.equal(replayed.calibration.find(item => item.threshold === .75).evaluatedCases, 1);
+  const parsedDoneLedger = JSON.parse(await readFile(live.ledgerPath, "utf8"));
+  assert.equal(Object.hasOwn(parsedDoneLedger.attempts, "constructor"), true);
+  assert.equal(summarizeDecisionEvaluation(parsedDoneLedger).calibration.find(item => item.threshold === .75).evaluatedCases, 1);
+});

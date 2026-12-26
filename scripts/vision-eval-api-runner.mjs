@@ -66,7 +66,7 @@ async function saveJson(file, value) {
 }
 async function privateDir(dir) { await mkdir(dir, { recursive: true, mode: 0o700 }); await chmod(dir, 0o700); }
 function rates(model, inputTokens) {
-  const base = PRICING.models[model];
+  const base = typeof model === 'string' && Object.hasOwn(PRICING.models, model) ? PRICING.models[model] : null;
   insist(base, 'Unpriced model');
   const long = inputTokens > PRICING.longContextThreshold;
   const write12h = base.write12h ?? base.write;
@@ -121,8 +121,12 @@ export async function materializeImages(value, baseDir, imageHashes) {
   if (!value || typeof value !== 'object') return value;
   if (value.type === 'input_image') {
     const item = { ...value };
-    if (item.image_path) {
-      insist(!item.image_url && !item.file_id, 'Image must have one source');
+    insist(!Object.hasOwn(item, 'file_id') && item.file_id === undefined, 'Freeze images locally; remote images and file IDs are not allowed');
+    const hasPath = Object.hasOwn(item, 'image_path') && item.image_path !== undefined;
+    const hasUrl = Object.hasOwn(item, 'image_url') && item.image_url !== undefined;
+    insist(hasPath !== hasUrl, 'Image must have one source');
+    if (hasPath) {
+      insist(typeof item.image_path === 'string' && item.image_path.length > 0, 'Image must have one source');
       const ext = path.extname(item.image_path).toLowerCase();
       const mime = item.mime_type ?? ({ '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' })[ext];
       insist(['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(mime), 'Unsupported image type');
@@ -152,7 +156,7 @@ function validateRequest(request) {
 export async function buildSchedule({ manifest, baseDir, phase, configNames, caseIds, repeats, seed = 'wardrobe-vision-2026-09-20' }) {
   insist(['calibration', 'screen', 'confirmation', 'diagnostic', 'rescue', ...GPT6_PHASES].includes(phase), 'Choose a named phase');
   insist(int(repeats) && repeats > 0 && repeats <= 10, 'Repeats must be 1..10');
-  insist(configNames.length && new Set(configNames).size === configNames.length && configNames.every(c => CONFIGS[c]), 'Invalid or duplicate configs');
+  insist(Array.isArray(configNames) && configNames.length && new Set(configNames).size === configNames.length && configNames.every(c => typeof c === 'string' && Object.hasOwn(CONFIGS, c)), 'Invalid or duplicate configs');
   insist(caseIds.length && new Set(caseIds).size === caseIds.length, 'Name unique cases explicitly');
   insist(Array.isArray(manifest.cases), 'Manifest must contain cases');
   insist(new Set(manifest.cases.map(c => c.id)).size === manifest.cases.length, 'Duplicate manifest case IDs');
