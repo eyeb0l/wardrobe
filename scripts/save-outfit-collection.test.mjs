@@ -217,3 +217,34 @@ test("a planned batch is checked before any image exists and nothing is written"
   await assert.rejects(h.save({ planOnly: true }), /repeats a top-and-bottom pair/);
   assert.equal(await readFile(path.join(h.dataDir, "outfits.json"), "utf8"), before);
 });
+
+test("staged root activity and plans are never imported over live collection state", async (t) => {
+  const h = await fixture(t);
+  const wearId = "11111111-1111-4111-8111-111111111111";
+  const live = {
+    ...h.manifest,
+    garmentWears: [{ id: wearId, date: "2026-01-10", garmentIds: ["top-1", "bottom-1"], createdAt: "2026-01-10T10:00:00.000Z" }],
+  };
+  await writeFile(path.join(h.dataDir, "outfits.json"), JSON.stringify(live));
+  // Staged manifest is valid in isolation, but carries a conflicting tombstone and stale plans.
+  await writeFile(path.join(h.stage, "outfit-images/new-look.png"), h.bytes);
+  await writeFile(h.stagedManifestPath, JSON.stringify({
+    version: 1,
+    outfits: [outfit("new-look")],
+    removedGarmentWearIds: [wearId],
+    outfitPlans: [{ date: "2026-01-12", outfitId: "new-look", updatedAt: "2026-01-11T00:00:00.000Z" }],
+  }));
+  const dry = await h.save({ dryRun: true });
+  assert.equal(dry.added, 1);
+  const result = await h.save();
+  assert.equal(result.added, 1);
+  const saved = await h.read();
+  assert.equal(saved.removedGarmentWearIds, undefined);
+  assert.equal(saved.outfitPlans, undefined);
+  assert.deepEqual(saved.garmentWears, live.garmentWears);
+  assert.deepEqual(saved.futureCollectionField, { keep: true });
+  // Must remain readable by outfit-storage validation.
+  const { readManifest } = await import("./outfit-storage.mjs");
+  const reloaded = await readManifest(h.dataDir);
+  assert.equal(reloaded.outfits.length, 2);
+});

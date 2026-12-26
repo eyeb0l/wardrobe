@@ -1438,3 +1438,79 @@ test("a marked modelled edit keeps the scene, sends the photo first and clears i
   assert.deepEqual(plain.images.map((image) => image.name), ["model.png", "garment.png"]);
   assert.equal(h.requests.filter((entry) => entry.type === "setting").length, plans + 1);
 });
+
+test("regeneration rejects unapproved crops and already-approved garments without dispatching paid work", async (t) => {
+  const h = await harness(t);
+  const { jobs: [job] } = await h.request("POST", "/api/import/jobs", { imageBase64: h.source.toString("base64") });
+  const editsBefore = h.requests.filter((entry) => entry.type === "edit").length;
+  // Crop still in review: neither garment nor modeled may regenerate.
+  await h.request("POST", `/api/import/jobs/${job.id}/stages/garment/regenerate`, {}, 409);
+  await h.request("POST", `/api/import/jobs/${job.id}/stages/modeled/regenerate`, {}, 409);
+  assert.equal(h.requests.filter((entry) => entry.type === "edit").length, editsBefore);
+  // Advance to modeled review, then attempt a stale garment regenerate from a second tab.
+  await h.request("POST", `/api/import/jobs/${job.id}/stages/crop/approve`);
+  await h.waitForStage(job.id, "garment");
+  await h.request("POST", `/api/import/jobs/${job.id}/stages/garment/approve`);
+  await h.waitForStage(job.id, "modeled");
+  const editsAtModeled = h.requests.filter((entry) => entry.type === "edit").length;
+  await h.request("POST", `/api/import/jobs/${job.id}/stages/garment/regenerate`, {}, 409);
+  assert.equal(h.requests.filter((entry) => entry.type === "edit").length, editsAtModeled);
+  const fresh = await h.request("GET", `/api/import/jobs/${job.id}`);
+  assert.equal(fresh.stages.garment.status, "approved");
+  assert.equal(fresh.stages.modeled.status, "review");
+});
+
+test("stale garment approval cannot commit metadata and stale modeled decisions cannot act on a replacement", async (t) => {
+  const h = await harness(t);
+  const { jobs: [job] } = await h.request("POST", "/api/import/jobs", { imageBase64: h.source.toString("base64") });
+  await h.request("POST", `/api/import/jobs/${job.id}/stages/crop/approve`);
+  const atGarment = await h.waitForStage(job.id, "garment");
+  // Stale garment approval with mismatched previewUrl must not apply metadata.
+  await h.request("POST", `/api/import/jobs/${job.id}/stages/garment/approve`, {
+    previewUrl: "/api/import/assets/wrong/old.png",
+    metadata: { name: "Stale tab name" },
+  }, 409);
+  assert.notEqual((await h.request("GET", `/api/import/jobs/${job.id}`)).metadata.name, "Stale tab name");
+  // Valid atomic approval applies metadata and advances to modeled review.
+  await h.request("POST", `/api/import/jobs/${job.id}/stages/garment/approve`, {
+    previewUrl: atGarment.stages.garment.assetUrl,
+    metadata: { name: "Fresh approved name" },
+  }, 200);
+  const atModeled = await h.waitForStage(job.id, "modeled");
+  const staleModeledUrl = atModeled.stages.modeled.assetUrl;
+  // Another tab uploads a replacement photo while tab A still shows staleModeledUrl.
+  const upload = await sharp({ create: { width: 768, height: 512, channels: 3, background: "#335577" } }).jpeg().toBuffer();
+  const replaced = await h.request("POST", `/api/import/jobs/${job.id}/stages/modeled/upload`, { imageDataUrl: `data:image/jpeg;base64,${upload.toString("base64")}` }, 200);
+  assert.notEqual(replaced.stages.modeled.assetUrl, staleModeledUrl);
+  // Stale approve and stale reject both return 409 and preserve the job and replacement photo.
+  await h.request("POST", `/api/import/jobs/${job.id}/stages/modeled/approve`, { previewUrl: staleModeledUrl }, 409);
+  await h.request("POST", `/api/import/jobs/${job.id}/stages/modeled/reject`, { previewUrl: staleModeledUrl }, 409);
+  assert.equal((await h.request("GET", `/api/import/jobs/${job.id}`)).stages.modeled.assetUrl, replaced.stages.modeled.assetUrl);
+  // Approving with the current previewUrl succeeds and keeps Fresh approved name.
+  const done = await h.request("POST", `/api/import/jobs/${job.id}/stages/modeled/approve`, { previewUrl: replaced.stages.modeled.assetUrl }, 200);
+  assert.equal(done.libraryItem.name, "Fresh approved name");
+});
+
+test("malformed modeled provider bytes fail validation instead of entering review", async (t) => {
+  const h = await harness(t);
+  const { jobs: [job] } = await h.request("POST", "/api/import/jobs", { imageBase64: h.source.toString("base64") });
+  await h.request("POST", `/api/import/jobs/${job.id}/stages/crop/approve`);
+  await h.waitForStage(job.id, "garment");
+  const baseFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (String(url).endsWith("/images/edits")) {
+      return Response.json({ data: [{ b64_json: Buffer.from("not a png").toString("base64") }] });
+    }
+    return baseFetch(url, options);
+  });
+  await h.request("POST", `/api/import/jobs/${job.id}/stages/garment/approve`);
+  let failed;
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    failed = await h.request("GET", `/api/import/jobs/${job.id}`);
+    if (failed.stages.modeled.status === "failed") break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(failed.stages.modeled.status, "failed");
+  assert.match(failed.stages.modeled.error, /unusable modeled PNG/i);
+  assert.equal(failed.stages.modeled.assetUrl, null);
+});

@@ -38,7 +38,7 @@ async function api(path, options, retries = 0) {
     await new Promise(resolve => setTimeout(resolve, Math.min(500 * 2 ** retries, 4000)));
     return api(path, options, retries + 1);
   }
-  if (!response.ok) throw new Error(uiErrorMessage(value.error, "This import could not be updated. Please try again."));
+  if (!response.ok) throw Object.assign(new Error(uiErrorMessage(value.error, "This import could not be updated. Please try again.")), { status: response.status });
   return value;
 }
 
@@ -548,14 +548,17 @@ export function WardrobeImportFlow({ onGarmentApproved, onModeledApproved, regen
   const perform = async (job, stage, action, prompt = "", marked = undefined) => {
     if (!beginMutation(job.id)) return;
     const modelReferenceId = referenceChoices[job.id] || job.modelReferenceId || "default";
+    let shouldReload = false;
     try {
       if (stage === "garment" && action === "approve") {
         const draft = drafts[job.id];
         const metadata = { ...draft, secondaryColor: draft.secondaryColor || null, tags: draft.tags.split(",").map((tag) => tag.trim()).filter(Boolean) };
-        await api(`${API}/${job.id}/metadata`, { method: "PATCH", body: JSON.stringify({ metadata }) });
-        const updated = await api(`${API}/${job.id}/stages/garment/approve`, { method: "POST", body: JSON.stringify({ modelReferenceId, previewUrl: job.stages.garment.assetUrl }) });
+        const updated = await api(`${API}/${job.id}/stages/garment/approve`, {
+          method: "POST",
+          body: JSON.stringify({ metadata, modelReferenceId, previewUrl: job.stages.garment.assetUrl }),
+        });
         const garmentPath = `/api/import/library/import-${job.id}-garment.png`;
-        onGarmentApproved?.({ id: `import-${job.id}`, ...metadata, image: garmentPath, thumbnail: garmentPath, modeledImage: null, palette: [metadata.color, metadata.secondaryColor].filter(Boolean), importJobId: job.id, ...(job.websiteSource ? { websiteSource: job.websiteSource } : {}) });
+        onGarmentApproved?.(updated.libraryItem || { id: `import-${job.id}`, ...metadata, image: garmentPath, thumbnail: garmentPath, modeledImage: null, palette: [metadata.color, metadata.secondaryColor].filter(Boolean), importJobId: job.id, ...(job.websiteSource ? { websiteSource: job.websiteSource } : {}) });
         setJobs((current) => current.map((item) => item.id === job.id ? updated : item));
       } else {
         let originalInput;
@@ -565,7 +568,16 @@ export function WardrobeImportFlow({ onGarmentApproved, onModeledApproved, regen
           cutoutController.current = null;
           setCutoutProgress("");
         }
-        const updated = await api(`${API}/${job.id}/stages/${stage}/${action}`, { method: "POST", body: originalInput ? JSON.stringify(originalInput) : stage === "crop" && action === "approve" ? JSON.stringify({ tidyGarment: imageChoices[job.id] === "tidy" }) : action === "regenerate" ? JSON.stringify({ prompt, ...(stage === "modeled" ? { modelReferenceId } : {}), ...marked }) : undefined });
+        const stageBody = originalInput
+          ? JSON.stringify(originalInput)
+          : stage === "crop" && action === "approve"
+            ? JSON.stringify({ tidyGarment: imageChoices[job.id] === "tidy" })
+            : stage === "modeled" && (action === "approve" || action === "reject")
+              ? JSON.stringify({ previewUrl: job.stages.modeled.assetUrl, generationId: job.generationId || null })
+              : action === "regenerate"
+                ? JSON.stringify({ prompt, ...(stage === "modeled" ? { modelReferenceId } : {}), ...marked })
+                : undefined;
+        const updated = await api(`${API}/${job.id}/stages/${stage}/${action}`, { method: "POST", body: stageBody });
         const removeFromQueue = action === "reject" || (stage === "modeled" && action === "approve");
         const remainingJobs = removeFromQueue ? jobs.filter((item) => item.id !== job.id) : null;
         setJobs((current) => removeFromQueue ? current.filter((item) => item.id !== job.id) : current.map((item) => item.id === job.id ? updated : item));
@@ -577,8 +589,16 @@ export function WardrobeImportFlow({ onGarmentApproved, onModeledApproved, regen
         if (action === "regenerate") setRegenerationPrompts((current) => ({ ...current, [`${job.id}:${stage}`]: "" }));
         if (stage === "modeled" && action === "approve") onModeledApproved?.(job.id, updated.libraryItem?.modeledImage || `/api/import/library/import-${job.id}-modeled.png`);
       }
-    } catch (requestError) { if (requestError.name !== "AbortError") setError(requestError.message); }
-    finally { cutoutController.current = null; setCutoutProgress(""); endMutation(); }
+    } catch (requestError) {
+      if (requestError.name !== "AbortError") setError(requestError.message);
+      if (requestError.status === 409) shouldReload = true;
+    }
+    finally {
+      cutoutController.current = null;
+      setCutoutProgress("");
+      endMutation();
+      if (shouldReload) void refresh([job.id], new AbortController().signal);
+    }
   };
 
   const uploadModeled = async (job, image) => {

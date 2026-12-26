@@ -743,7 +743,7 @@ export function App() {
       // the request ID is also safe if the recovery read failed.
       const event = recovered?.garmentWears?.find(entry => entry.id === body.requestId);
       if (event) return event;
-      if (removingId && recovered && !recovered.garmentWears?.some(entry => entry.id === removingId)) return null;
+      if (error.status !== 409 && removingId && recovered && !recovered.garmentWears?.some(entry => entry.id === removingId)) return null;
       throw error;
     } finally { mutating.current = false; setGarmentWearBusy(false); }
   };

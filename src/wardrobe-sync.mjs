@@ -32,10 +32,16 @@ export async function migrateBrowserEdits(storage, request = wardrobeRequest) {
   const result = await request('/api/import/wardrobe/migrate-edits', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ edits, deleted }),
   });
-  // Clear only the exact snapshot acknowledged by the server. Keep a local
-  // backup; another old tab may still be writing these legacy keys.
+  // Clear only the exact snapshot acknowledged by the server. Merge into any
+  // existing local backup so a later migration cannot discard prior skipped edits.
   try {
-    storage.setItem(BACKUP_KEY, JSON.stringify({ edits, deleted }));
+    let prior = null;
+    try { prior = JSON.parse(storage.getItem(BACKUP_KEY) || 'null'); } catch { prior = null; }
+    const priorEdits = prior && typeof prior.edits === 'object' && !Array.isArray(prior.edits) ? prior.edits : {};
+    const priorDeleted = Array.isArray(prior?.deleted) ? prior.deleted : [];
+    const mergedEdits = { ...priorEdits, ...(edits && typeof edits === 'object' && !Array.isArray(edits) ? edits : {}) };
+    const mergedDeleted = [...new Set([...priorDeleted, ...(Array.isArray(deleted) ? deleted : [])])];
+    storage.setItem(BACKUP_KEY, JSON.stringify({ edits: mergedEdits, deleted: mergedDeleted }));
     if (storage.getItem(EDITS_KEY) === editsRaw) storage.removeItem(EDITS_KEY);
     if (storage.getItem(DELETED_KEY) === deletedRaw) storage.removeItem(DELETED_KEY);
   } catch { /* Retrying is safe: migrated records cannot overwrite server edits. */ }

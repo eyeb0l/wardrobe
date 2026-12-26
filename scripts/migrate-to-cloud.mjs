@@ -32,7 +32,7 @@ export async function snapshotWardrobe(source) {
   // Copy existing jobs only when settled. Migration never restarts paid work.
   for (const file of files.filter((file) => /^(?:jobs|outfit-jobs)\/.+\/job\.json$/.test(file.name))) {
     const job = JSON.parse(file.bytes);
-    if (["planning", "generating"].includes(job.status) || Object.values(job.stages || {}).some((stage) => ["processing", "queued"].includes(stage.status))) {
+    if (["planning", "generating"].includes(job.status) || Object.values(job.stages || {}).some((stage) => ["processing", "queued", "cleaning"].includes(stage.status))) {
       throw new Error(`Generation is active in ${file.name}. Finish or cancel it before copying the wardrobe.`);
     }
   }

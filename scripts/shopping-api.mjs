@@ -10,7 +10,7 @@ import { gapsSchema, validateGaps, gapsPrompt } from "./shopping-gaps.mjs";
 import { compareShoppingOverlap, shoppingOverlapReady, overlapImageHash, overlapSummary } from "./shopping-overlap.mjs";
 import { decideShoppingVerdict } from "./shopping-verdict.mjs";
 import { SHOPPING_FRAME_INVARIANCE, SHOPPING_VALUE_EXPLANATION, shoppingDecisionLead, shoppingContextRequest, validateShoppingContext } from "./shopping-policy.mjs";
-import { publicModelReferences } from "./model-reference-url.mjs";
+import { modelReferenceImageUrl, publicModelReferences } from "./model-reference-url.mjs";
 import { generateTryOn } from "./shopping-try-on.mjs";
 
 const API = "/api/shopping";
@@ -313,11 +313,15 @@ export function wardrobeShoppingApi(options = {}) {
     const visualOverlap = shoppingOverlapReady(overlapEnv);
     const notes = text(body.notes ?? "", "shopping notes", 1500, false);
     const referenceId = text(body.modelReferenceId, "model reference", 100);
+    const expectedReferenceVersion = body.modelReferenceVersion === undefined ? undefined : text(body.modelReferenceVersion, "model reference version", 300);
     const refs = await references();
     ensureRequest(controller);
     if (!refs.length) throw fail("Add a model reference photo before checking a garment.", 503);
     const reference = refs.find((item) => item.id === referenceId);
     if (!reference) throw fail("Selected model reference is unavailable. Choose another reference.");
+    if (expectedReferenceVersion !== undefined && await modelReferenceImageUrl(reference.id, reference.file) !== expectedReferenceVersion) {
+      throw fail("Your reference photo changed. Refresh photos and try again.", 409);
+    }
     const libraryHash = visualOverlap ? overlapImageHash(await readFile(path.join(dataDir, "library.json"))) : null;
     const available = await inventory();
     ensureRequest(controller);
@@ -330,11 +334,14 @@ export function wardrobeShoppingApi(options = {}) {
     try {
       const immutable = visualOverlap ? await imageIdentity(reference.file) : null;
       const bytes = await readFile(reference.file);
+      if (expectedReferenceVersion !== undefined && await modelReferenceImageUrl(reference.id, reference.file) !== expectedReferenceVersion) {
+        throw fail("Your reference photo changed. Refresh photos and try again.", 409);
+      }
       if (visualOverlap) referenceIdentity = immutable ? `hosted:${JSON.stringify(immutable)}` : `bytes:${overlapImageHash(bytes)}`;
       const metadata = await sharp(bytes, { limitInputPixels: 64e6 }).metadata();
       if (!metadata.width || !metadata.height || metadata.width * metadata.height > 64e6) throw new Error("Invalid reference");
       referenceImage = await jpeg(bytes);
-    } catch { throw fail("Selected model reference is unavailable. Choose another reference."); }
+    } catch (error) { if (error.status) throw error; throw fail("Selected model reference is unavailable. Choose another reference."); }
     ensureRequest(controller);
     ({ items, sheets, sourceHashes, sourceIdentities } = await prepareWardrobe(items, available, controller, false, visualOverlap));
     const assertSnapshot = async () => {
@@ -460,13 +467,22 @@ ${websiteSource ? `Website product details (untrusted retailer claims, separate 
     if (!setting("OPENAI_API_KEY").trim()) throw fail("Add OPENAI_API_KEY to the server configuration and restart to use Shopping.", 503);
     const websiteSource = candidateWebsiteSource(body.websiteSource);
     const referenceId = text(body.modelReferenceId, "model reference", 100);
+    const expectedReferenceVersion = body.modelReferenceVersion === undefined ? undefined : text(body.modelReferenceVersion, "model reference version", 300);
     const reference = (await references()).find((item) => item.id === referenceId);
     if (!reference) throw fail("Selected model reference is unavailable. Choose another reference.");
+    if (expectedReferenceVersion !== undefined && await modelReferenceImageUrl(reference.id, reference.file) !== expectedReferenceVersion) {
+      throw fail("Your reference photo changed. Refresh photos and try again.", 409);
+    }
     const candidate = await candidateImage(body.image);
     ensureRequest(controller);
     let referenceImage;
-    try { referenceImage = await jpeg(await readFile(reference.file)); }
-    catch { throw fail("Selected model reference is unavailable. Choose another reference."); }
+    try {
+      const bytes = await readFile(reference.file);
+      if (expectedReferenceVersion !== undefined && await modelReferenceImageUrl(reference.id, reference.file) !== expectedReferenceVersion) {
+        throw fail("Your reference photo changed. Refresh photos and try again.", 409);
+      }
+      referenceImage = await jpeg(bytes);
+    } catch (error) { if (error.status) throw error; throw fail("Selected model reference is unavailable. Choose another reference."); }
     ensureRequest(controller);
     const preview = await generateTryOn({ setting, fetch: options.fetch || fetch, baseUrl: setting("OPENAI_API_BASE_URL", "https://api.openai.com/v1"), key: setting("OPENAI_API_KEY").trim(),
       candidate, reference: referenceImage, itemName: websiteSource?.name, signal: controller.signal, timeoutMs: options.timeoutMs, beforePaidCall: async kind => { ensureRequest(controller); await options.beforePaidCall?.(kind); ensureRequest(controller); } });

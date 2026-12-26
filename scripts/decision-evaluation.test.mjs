@@ -185,6 +185,14 @@ test("call cap, ledger lock and corrupt saved answers fail closed", async t => {
   const ledger = JSON.parse(await readFile(result.ledgerPath, "utf8")); ledger.attempts.one.result.answers[0].choice = "fabricated";
   await writeFile(result.ledgerPath, JSON.stringify(ledger));
   await assert.rejects(runDecisionEvaluation({ ...h, run: true, maxCalls: 2 }), /Recorded answers are invalid/);
+  // Falsy JSON values in ledger.json must fail closed without overwriting or dispatching calls.
+  for (const falsy of ["null", "false", "0", '""', "[]"]) {
+    let calls = 0;
+    await writeFile(result.ledgerPath, falsy);
+    await assert.rejects(runDecisionEvaluation({ ...h, run: true, maxCalls: 2, fetch: async () => { calls++; throw new Error("must not dispatch"); } }), /Evaluation ledger is invalid/);
+    assert.equal(calls, 0);
+    assert.equal(await readFile(result.ledgerPath, "utf8"), falsy);
+  }
 });
 
 test("CLI help and strict arguments do not perform live work", () => {

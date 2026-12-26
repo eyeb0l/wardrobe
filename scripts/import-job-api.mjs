@@ -233,7 +233,9 @@ async function openAIEdit({ outsideLease = fn => fn(), telemetry, beforePaidCall
   telemetry?.observe(response, result);
   if (!response.ok) throw providerFailure("Image generation", response, result);
   const encoded = result.data?.[0]?.b64_json;
-  if (!encoded) throw new Error("OpenAI response did not contain image data");
+  if (typeof encoded !== "string" || !encoded || encoded.length > 32 * 1024 * 1024) {
+    throw new Error("OpenAI response did not contain valid image data");
+  }
   return Buffer.from(encoded, "base64");
 }
 
@@ -660,6 +662,18 @@ export function wardrobeImportApi(options = {}) {
             bytes = await openAIEdit({ outsideLease: options.outsideLease, telemetry, beforePaidCall: beforeImageCall, timeoutMs, key, baseUrl: apiBaseUrl(), model: modeledModel, complexity: imageComplexity(setting, "modeled", modeledModel), quality: setting("OPENAI_IMAGE_QUALITY", "high"), size: "1536x1024", images: [model, garment], prompt: stage.generationPrompt });
           }
         }
+          if (stageName === "modeled") {
+            let meta;
+            try {
+              meta = await sharp(bytes, { limitInputPixels: 32e6 }).metadata();
+              if (meta.format !== "png" || !meta.width || !meta.height || (meta.pages ?? 1) !== 1 || meta.width * meta.height > 32e6) {
+                throw new Error("invalid modeled png");
+              }
+              await sharp(bytes, { limitInputPixels: 32e6 }).raw().toBuffer();
+            } catch {
+              throw new Error("OpenAI returned an unusable modeled PNG image");
+            }
+          }
         await writeFile(output, bytes);
         const fresh = await loadJob(current.id);
         fresh.stages[stageName].status = "review";
@@ -1222,18 +1236,30 @@ export function wardrobeImportApi(options = {}) {
         if (job.modeledReplacement && stageName !== "modeled") return json(res, 409, { error: "Only the modeled shot can be updated here" });
         if (decision === "regenerate") {
           if (stageName === "crop") throw Object.assign(new Error("Upload the image again to create new crops"), { status: 400 });
-          if (options.serverless && ["queued", "processing"].includes(job.stages[stageName].status)) {
+          if (job.status !== "active") throw Object.assign(new Error("This import job is no longer active"), { status: 409 });
+          if (options.serverless && ["queued", "processing", "cleaning"].includes(job.stages[stageName].status)) {
             throw Object.assign(new Error("Generation is already running"), { status: 409 });
           }
           // Review/failure becomes readable before the task's final save has
           // released its lock. Requeuing now would reuse that finishing task
           // instead of starting a new generation, leaving the job queued.
-          if (stageName === "garment" && (running.has(`${job.id}:garment`) || ["queued", "processing"].includes(job.stages.garment.status))) {
-            throw Object.assign(new Error("Garment generation is already running"), { status: 409 });
+          if (stageName === "garment") {
+            if (running.has(`${job.id}:garment`) || ["queued", "processing", "cleaning"].includes(job.stages.garment.status)) {
+              throw Object.assign(new Error("Garment generation is already running"), { status: 409 });
+            }
+            if (job.stages.crop && job.stages.crop.status !== "approved") {
+              throw Object.assign(new Error("Approve the crop before regenerating the garment cutout."), { status: 409 });
+            }
+            if (!["review", "failed"].includes(job.stages.garment.status) || job.stages.modeled.status !== "pending") {
+              throw Object.assign(new Error("The garment cutout can no longer be regenerated."), { status: 409 });
+            }
           }
           const input = await requestBody(req);
           if (stageName === "modeled") {
             if (running.has(`${job.id}:modeled`) || ["queued", "processing"].includes(job.stages.modeled.status)) throw Object.assign(new Error("Modeled generation is already running"), { status: 409 });
+            if (job.stages.garment.status !== "approved" || !["ready", "review", "failed"].includes(job.stages.modeled.status)) {
+              throw Object.assign(new Error("The modeled photo cannot be regenerated in this stage."), { status: 409 });
+            }
             const reference = await resolveModelReference(input.modelReferenceId ?? job.modelReferenceId ?? "default");
             job.modelReferenceId = reference.id;
           }
@@ -1258,13 +1284,34 @@ export function wardrobeImportApi(options = {}) {
           }
           job.tidyGarment = input.tidyGarment === true;
         }
-        if (stageName === "garment" && decision === "approve" && job.stages.modeled.status === "pending") {
+        const previousMetadata = structuredClone(job.metadata);
+        if (stageName === "garment" && decision === "approve") {
           const input = await requestBody(req);
-          if (input.previewUrl && input.previewUrl !== job.stages.garment.assetUrl) {
+          if (input.previewUrl !== undefined && input.previewUrl !== job.stages.garment.assetUrl) {
             return json(res, 409, { error: "The garment preview changed. Review the latest image before approving." });
           }
-          const reference = await resolveModelReference(input.modelReferenceId ?? job.modelReferenceId ?? "default");
-          job.modelReferenceId = reference.id;
+          if (input.metadata !== undefined && (!input.metadata || typeof input.metadata !== "object" || Array.isArray(input.metadata))) {
+            throw Object.assign(new Error("metadata must be an object"), { status: 400 });
+          }
+          if (job.stages.modeled.status === "pending") {
+            const reference = await resolveModelReference(input.modelReferenceId ?? job.modelReferenceId ?? "default");
+            job.modelReferenceId = reference.id;
+          }
+          if (input.metadata !== undefined) {
+            job.metadata = normalizeMetadata({ ...job.metadata, ...input.metadata });
+          }
+        }
+        if (stageName === "modeled") {
+          const input = await requestBody(req);
+          if (decision === "approve" && !job.modeledReplacement && job.stages.garment.status !== "approved") {
+            return json(res, 409, { error: "Approve the garment cutout before approving the modeled photo." });
+          }
+          if (input.previewUrl !== undefined && input.previewUrl !== job.stages.modeled.assetUrl) {
+            return json(res, 409, { error: "The modeled photo changed. Review the latest image before deciding." });
+          }
+          if (input.generationId !== undefined && input.generationId !== (job.generationId || null)) {
+            return json(res, 409, { error: "This modeled photo session changed. Review the latest image before deciding." });
+          }
         }
         let libraryItem;
         const previousStages = structuredClone(job.stages);
@@ -1291,6 +1338,7 @@ export function wardrobeImportApi(options = {}) {
           } catch (error) {
             job.stages = previousStages;
             job.status = previousJobStatus;
+            job.metadata = previousMetadata;
             await saveJob(job);
             throw error;
           }

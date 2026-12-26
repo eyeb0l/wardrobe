@@ -133,6 +133,7 @@ export async function importReviewedClothes({ items, modeled, manifest, selected
     for (const item of prepared) {
       const index = next.findIndex(record => record.id === item.id);
       const existing = index >= 0 ? next[index] : {};
+      if (existing.hidden) throw Object.assign(new Error(`${item.slug}: wardrobe item ${item.id} was deleted and cannot be re-imported automatically; existing tombstone and files were preserved.`), { status: 409 });
       const referenceId = item.modelReferenceId || existing.modelReferenceId || 'default';
       if (target === 'cloud' && item.modeledBytes) await store.stat(path.join(dataDir, referenceId === 'default' ? 'model-reference.png' : `${referenceId}.png`));
       const image = `/api/import/library/${item.assetName}`;

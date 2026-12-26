@@ -207,7 +207,14 @@ export function wardrobeOutfitApi(options = {}) {
   }
   const writeOpenIndex = () => atomicJson(path.join(jobsDir, OPEN_INDEX), { version: 1, jobCount: openIndex.jobCount, open: [...openIndex.open].sort() });
   async function indexJob(id, open, created = false) {
-    if (!openIndex || (!created && openIndex.open.has(id) === open)) return;
+    if (!options.serverless || options.readOnly) return;
+    const latest = await readOpenIndex();
+    if (!latest) {
+      openIndex = null;
+      return;
+    }
+    openIndex = latest;
+    if (!created && openIndex.open.has(id) === open) return;
     if (open) openIndex.open.add(id); else openIndex.open.delete(id);
     if (created) openIndex.jobCount += 1;
     await writeOpenIndex();
@@ -525,7 +532,22 @@ Looks: ${JSON.stringify(looks)}`;
     });
   }
 
-  async function usedPairs(items, excludingJob = null, excludingOutfit = null) {
+  async function freshOpenJobs(excludingJob = null) {
+    const entries = await readdir(jobsDir, { withFileTypes: true }).catch((error) => { if (error.code === "ENOENT") return []; throw error; });
+    const names = entries.filter((entry) => entry.isDirectory() && UUID.test(entry.name)).map((entry) => entry.name);
+    let index = await readOpenIndex();
+    if (index && index.jobCount !== names.length) index = null;
+    const targets = (index ? names.filter((name) => index.open.has(name)) : names).filter((name) => name !== excludingJob);
+    const loaded = await mapLimit(targets, 8, async (name) => {
+      try {
+        const file = currentStorage() ? path.join(jobsDir, name, "job.json") : await containedFile(path.join(jobsDir, name), "job.json");
+        return validateJob(await readJson(file, null), name);
+      } catch { return null; }
+    });
+    return loaded.filter(Boolean);
+  }
+
+  async function usedPairs(items, excludingJob = null, excludingOutfit = null, { fresh = false } = {}) {
     const pairs = new Set();
     const add = (outfit) => {
       const ids = Array.isArray(outfit.garmentIds) ? outfit.garmentIds : [];
@@ -533,7 +555,8 @@ Looks: ${JSON.stringify(looks)}`;
       if (key.includes("|")) pairs.add(key);
     };
     for (const item of (await manifest()).outfits) if (item.status === "accepted") add(item);
-    for (const job of jobs.values()) {
+    const activeJobs = fresh && options.serverless ? await freshOpenJobs(excludingJob) : [...jobs.values()];
+    for (const job of activeJobs) {
       if (job.id === excludingJob) continue;
       for (const item of job.outfits) if (item.id !== excludingOutfit && !["accepted", "rejected"].includes(item.status)) add(item);
     }
@@ -760,7 +783,7 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
           // A rejected candidate can be retried while Responses is planning.
           // Recheck live reservations inside the same lock as plan commitment.
           const items = await inventory({ verifyImageIds: new Set(plan.flatMap((outfit) => outfit.garmentIds)), expectedImageHashes: inputHashes });
-          const reserved = await usedPairs(items, job.id);
+          const reserved = await usedPairs(items, job.id, null, { fresh: options.serverless });
           for (const outfit of plan) {
             validateSelection(outfit.garmentIds, items);
             const pair = pairKey(outfit.garmentIds, items);
@@ -930,9 +953,10 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
     }
   }
 
-  async function approve(job, outfit) {
+  async function approve(job, outfit, expectedImage) {
     if (outfit.status === "accepted") return;
     if (outfit.status !== "review") throw fail("This outfit is not ready for review.", 409);
+    if (expectedImage !== undefined && expectedImage !== outfit.image) throw fail("This outfit photo changed. Review the latest photo before approving.", 409);
     const current = await manifest();
     if (job.targetOutfitId) {
       const target = await variationPhotoTarget(job, outfit, current);
@@ -1290,6 +1314,8 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
           if (garmentWear[1]) {
             const id = garmentWear[1];
             if (!UUID.test(id)) throw fail("Invalid wear entry.");
+            const ownedByOutfit = current.outfits.some(item => item.status === "accepted" && (item.wearHistory || []).some(entry => entry.id === id));
+            if (ownedByOutfit) throw fail("This wear belongs to a restored look in Outfits. Remove it from that look instead.", 409);
             current.garmentWears = events.filter(entry => entry.id !== id);
             // A delayed retry of the original log cannot resurrect an Undo.
             current.removedGarmentWearIds = [...new Set([...(current.removedGarmentWearIds || []), id])];
@@ -1524,7 +1550,7 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
           if (!outfit) throw fail("Outfit not found", 404);
           if (outfitAction[2] === "approve") {
             if (outfit.source === "uploaded") outfit.internal.telemetryEpisodeId ||= randomUUID();
-            await approve(next, outfit);
+            await approve(next, outfit, input.expectedImage);
           }
           else if (outfitAction[2] === "upload") {
             if (queued.has(job.id) || ["planning", "generating"].includes(next.status) || !["review", "failed", "rejected"].includes(outfit.status)) throw fail("Wait for this collection to finish generating before uploading a photo.", 409);
@@ -1543,6 +1569,7 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
             outfit.error = null;
           } else if (outfitAction[2] === "reject") {
             if (!["review", "failed", "rejected"].includes(outfit.status)) throw fail("This outfit cannot be rejected at its current stage.", 409);
+            if (input.expectedImage !== undefined && input.expectedImage !== outfit.image) throw fail("This outfit photo changed. Review the latest photo before rejecting.", 409);
             outfit.status = "rejected";
             outfit.error = null;
           } else {
@@ -1551,7 +1578,7 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
             const items = await inventory({ verifyImageIds: new Set(outfit.garmentIds) });
             validateSelection(outfit.garmentIds, items);
             if (next.targetOutfitId) await variationPhotoTarget(next, outfit);
-            else if ((await usedPairs(items, null, outfit.id)).has(pairKey(outfit.garmentIds, items))) throw fail("This top-and-bottom combination is already saved or being generated.", 409);
+            else if ((await usedPairs(items, null, outfit.id, { fresh: options.serverless })).has(pairKey(outfit.garmentIds, items))) throw fail("This top-and-bottom combination is already saved or being generated.", 409);
             outfit.prompt = input.prompt === undefined ? outfit.prompt : shortText(input.prompt, "correction (maximum 2000 characters)", 2000, false);
             outfit.internal.previousImage = await previousCandidate(next, outfit);
             // An explicit retry replaces earlier marks; a collection retry keeps them.

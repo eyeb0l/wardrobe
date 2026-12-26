@@ -311,7 +311,7 @@ test('Try it on requests a preview only when asked, labels it and drops it with 
   await expect(preview).toBeVisible();
   await expect(page.getByText("It can't show size or fit", { exact: false })).toBeVisible();
   expect(shopping.tryOns).toHaveLength(1);
-  expect(shopping.tryOns[0]).toEqual({ image: imageDataUrl, modelReferenceId: reference.id, websiteSource: source });
+  expect(shopping.tryOns[0]).toEqual({ image: imageDataUrl, modelReferenceId: reference.id, modelReferenceVersion: reference.imageUrl, websiteSource: source });
   expect(shopping.imports).toEqual([{ websiteUrl: productUrl }]);
   expect(shopping.analyses).toEqual([]);
   await preview.scrollIntoViewIfNeeded();
@@ -339,15 +339,19 @@ test('a failed preview shows its reason and can be retried', async ({ page, shop
   expect(shopping.tryOns).toHaveLength(2);
 });
 
-test('replacing the selected reference photo removes its preview', async ({ page, shopping }) => {
+test('replacing the selected reference photo removes its preview and assessment, and sends the displayed reference version', async ({ page, shopping }) => {
   await importProduct(page);
   await page.getByRole('button', { name: 'Try it on', exact: true }).click();
   const preview = page.getByRole('img', { name: 'AI preview of you wearing this piece', exact: true });
   await expect(preview).toBeVisible();
+  await page.getByRole('button', { name: 'Check this piece', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Worth considering' })).toBeVisible();
+  expect(shopping.analyses[0].modelReferenceVersion).toBe(reference.imageUrl);
   // A replacement keeps the reference's ID and changes its versioned image URL.
   shopping.state.reference = { ...reference, imageUrl: `${imageDataUrl}#replaced` };
   await page.getByRole('button', { name: 'Refresh photos', exact: true }).click();
   await expect(preview).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Worth considering' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Try it on', exact: true })).toBeEnabled();
 });
 

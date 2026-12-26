@@ -93,6 +93,11 @@ export async function saveOutfitCollection({ dataDir, stagedManifestPath, store,
         saved.push(record);
       }
     }
+    // Keep collection-level activity, plans, and unknown metadata owned by the
+    // live manifest, and validate the actual merged manifest before publishing
+    // any images (including during dry runs).
+    const nextManifest = { ...manifest, outfits: [...manifest.outfits, ...additions.map(({ record }) => record)] };
+    validateManifest(nextManifest, manifestPath);
     if (additions.length && !dryRun) {
       // On a brand-new store, establish the empty manifest first. If a later
       // save fails, its immutable image orphan cannot masquerade as a lost
@@ -101,7 +106,7 @@ export async function saveOutfitCollection({ dataDir, stagedManifestPath, store,
       catch (error) { if (error.code !== "ENOENT") throw error; await atomicJson(manifestPath, manifest); }
       await storage.mkdir(imageDir, { recursive: true });
       for (const { filename, bytes } of additions) await publishImage(path.join(imageDir, filename), bytes);
-      await atomicJson(manifestPath, { ...staged, ...manifest, outfits: [...manifest.outfits, ...additions.map(({ record }) => record)] });
+      await atomicJson(manifestPath, nextManifest);
     }
     return { dryRun, added: additions.length, existing: saved.length - additions.length, total: manifest.outfits.length + additions.length, manifestPath, outfits: saved };
   };
@@ -112,7 +117,7 @@ export async function saveOutfitCollection({ dataDir, stagedManifestPath, store,
 }
 
 async function main() {
-  const options = parseSkillArgs(process.argv.slice(2), { positional: true });
+  const options = parseSkillArgs(process.argv.slice(2), { positional: true, allowPlanOnly: true });
   if (!options.stagedManifestPath) throw new Error('Usage: node scripts/save-outfit-collection.mjs STAGED_MANIFEST --target cloud|local [--data-dir PATH] [--require GARMENT_ID] [--plan-only | --dry-run]');
   const selected = await skillStorage(options);
   const result = await saveOutfitCollection({ ...options, requiredGarmentId: options.require, dataDir: selected.dataDir, store: selected.target === 'cloud' ? selected.store : undefined });

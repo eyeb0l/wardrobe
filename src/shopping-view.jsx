@@ -418,12 +418,15 @@ export function ShoppingView({ items = EMPTY_ITEMS, loading = false, wardrobeErr
   }, [wardrobeFingerprint]);
 
   useEffect(() => {
-    // A new photo or reference makes an in-flight preview meaningless.
+    // A new photo or reference makes an in-flight preview or prior assessment stale.
     tryOnController.current?.abort();
     tryOnController.current = null;
     setTryingOn(false);
     setTryOnError("");
   }, [prepared?.dataUrl, referenceVersion]);
+  useEffect(() => {
+    setResult(current => current && current.referenceVersion && current.referenceVersion !== referenceVersion ? null : current);
+  }, [referenceVersion]);
   useEffect(() => () => tryOnController.current?.abort(), []);
 
   const runTryOn = async () => {
@@ -438,7 +441,12 @@ export function ShoppingView({ items = EMPTY_ITEMS, loading = false, wardrobeErr
       const value = await request("/api/shopping/try-on", {
         method: "POST",
         signal: controller.signal,
-        body: JSON.stringify({ image, modelReferenceId, ...(prepared.websiteSource ? { websiteSource: prepared.websiteSource } : {}) }),
+        body: JSON.stringify({
+          image,
+          modelReferenceId,
+          modelReferenceVersion: selectedReference.imageUrl,
+          ...(prepared.websiteSource ? { websiteSource: prepared.websiteSource } : {}),
+        }),
       });
       if (typeof value.imageDataUrl !== "string" || !value.imageDataUrl.startsWith("data:image/jpeg;base64,")) throw new Error("The preview was incomplete. Please try again.");
       if (mounted.current && !controller.signal.aborted) setTryOn({ dataUrl: value.imageDataUrl, image, referenceVersion: submittedReference });
@@ -457,6 +465,7 @@ export function ShoppingView({ items = EMPTY_ITEMS, loading = false, wardrobeErr
     const controller = new AbortController();
     analysisController.current = controller;
     const submittedWardrobe = wardrobeFingerprint;
+    const submittedReference = referenceVersion;
     comparedWardrobe.current = submittedWardrobe;
     setAnalyzing(true);
     setAnalysisError("");
@@ -469,6 +478,7 @@ export function ShoppingView({ items = EMPTY_ITEMS, loading = false, wardrobeErr
           image: prepared.dataUrl,
           ...(prepared.websiteSource ? { websiteSource: prepared.websiteSource } : {}),
           modelReferenceId,
+          modelReferenceVersion: selectedReference.imageUrl,
           notes: notes.trim(),
           wardrobeItems,
         }),
@@ -480,7 +490,7 @@ export function ShoppingView({ items = EMPTY_ITEMS, loading = false, wardrobeErr
         return;
       }
       setAnalysisError("");
-      setResult(value);
+      setResult({ ...value, referenceVersion: submittedReference });
     } catch (error) {
       if (mounted.current && !controller.signal.aborted && version === analysisVersion.current) setAnalysisError(error.message || "The check couldn't be completed. Please try again.");
     } finally {

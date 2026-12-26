@@ -236,3 +236,62 @@ test('restore preserves the maximum of each independent usage counter', () => {
   assert.deepEqual(parsed(prepareRestore([legacy], { currentFiles: [usage(3, 100)] }), '.api-usage.json'), { day, calls: 40, textCalls: 100 });
   assert.throws(() => prepareRestore([usage(3, -1)]), /invalid daily text API usage/);
 });
+
+test('restore accepts garment cleaning jobs safely and preserves unstarted pending placeholders behind unapproved stages', async t => {
+  const cleaning = {
+    id: randomUUID(), status: 'active', createdAt: date, updatedAt: date,
+    metadata: { name: 'Cleaning top' }, internal: { originalFile: 'original.png' },
+    stages: {
+      crop: { status: 'approved', attempts: 0 },
+      garment: { status: 'cleaning', attempts: 1, taskId: randomUUID(), cleanupSourceUrl: '/api/import/assets/cleaning/garment-1-source.png', failedAssetUrl: '/api/import/assets/cleaning/garment-1-source.png' },
+      modeled: { status: 'pending', attempts: 0 },
+    },
+  };
+  const cropReview = {
+    id: randomUUID(), status: 'active', createdAt: date, updatedAt: date,
+    metadata: { name: 'Crop review top' }, internal: { originalFile: 'original.png' },
+    stages: {
+      crop: { status: 'review', attempts: 0, assetUrl: '/crop.png' },
+      garment: { status: 'pending', attempts: 0 },
+      modeled: { status: 'pending', attempts: 0 },
+    },
+  };
+  const cutoutReview = {
+    id: randomUUID(), status: 'active', createdAt: date, updatedAt: date,
+    metadata: { name: 'Cutout review top' }, internal: { originalFile: 'original.png' },
+    stages: {
+      crop: { status: 'approved', attempts: 0, assetUrl: '/crop.png' },
+      garment: { status: 'review', attempts: 1, assetUrl: '/cutout.png' },
+      modeled: { status: 'pending', attempts: 0 },
+    },
+  };
+  const result = prepareRestore([
+    jsonFile(`jobs/${cleaning.id}/job.json`, cleaning),
+    jsonFile(`jobs/${cropReview.id}/job.json`, cropReview),
+    jsonFile(`jobs/${cutoutReview.id}/job.json`, cutoutReview),
+  ]);
+  assert.equal(result.pausedJobs, 1, 'only the active cleaning job is paused');
+  const savedCleaning = parsed(result, `jobs/${cleaning.id}/job.json`);
+  assert.equal(savedCleaning.stages.garment.status, 'failed');
+  assert.equal(savedCleaning.stages.garment.error, RESTORE_PAUSED_MESSAGE);
+  assert.equal(savedCleaning.stages.garment.cleanupSourceUrl, cleaning.stages.garment.cleanupSourceUrl);
+  assert.equal(Object.hasOwn(savedCleaning.stages.garment, 'taskId'), false);
+  assert.equal(savedCleaning.stages.modeled.status, 'pending');
+  const savedCrop = parsed(result, `jobs/${cropReview.id}/job.json`);
+  assert.deepEqual([savedCrop.stages.crop.status, savedCrop.stages.garment.status, savedCrop.stages.modeled.status], ['review', 'pending', 'pending']);
+  const savedCutout = parsed(result, `jobs/${cutoutReview.id}/job.json`);
+  assert.deepEqual([savedCutout.stages.crop.status, savedCutout.stages.garment.status, savedCutout.stages.modeled.status], ['approved', 'review', 'pending']);
+
+  // Verify neither hosted pendingTasks nor local startup auto-resumes any of the three restored jobs.
+  let providerCalls = 0;
+  t.mock.method(globalThis, 'fetch', async () => { providerCalls++; throw new Error('Unexpected provider request'); });
+  const root = await restoreFixture(t, [...result.files, jsonFile('library.json', [])]);
+  const env = { WARDROBE_DATA_DIR: root, OPENAI_API_KEY: 'test-key', OPENAI_API_BASE_URL: 'https://must-not-be-called.invalid' };
+  const hostedImport = wardrobeImportApi({ serverless: true, readOnly: true, env });
+  await hostedImport.configResolved({ root });
+  assert.deepEqual(await hostedImport.pendingTasks(), []);
+  const localImport = wardrobeImportApi({ env });
+  await localImport.configResolved({ root });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(providerCalls, 0);
+});

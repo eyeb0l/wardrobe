@@ -87,13 +87,14 @@ export function usageCost(model, usage, payload = {}) {
   const writes = usage.input_tokens_details?.cache_write_tokens;
   const reasoning = usage.output_tokens_details?.reasoning_tokens;
   const reportedLongWrites = usage.input_tokens_details?.cache_write_tokens_details?.ttl_12h_tokens;
-  const longWrites = reportedLongWrites ?? 0;
+  const longWritesReported = reportedLongWrites !== undefined && reportedLongWrites !== null;
+  const longWrites = longWritesReported ? reportedLongWrites : 0;
   if (!int(longWrites) || longWrites > (writes ?? 0)) return null;
   if (!int(cached) || cached > input || (writes !== undefined && (!int(writes) || cached + writes > input)) || (reasoning !== undefined && (!int(reasoning) || reasoning > output))) return null;
   const r = rates(model, input);
   // Unreported lifetimes are the default 30 minutes only if the request asked for no other
   // retention; otherwise every write may be a 12-hour write.
-  const lifetimeKnown = reportedLongWrites !== undefined || r.write12h === r.write || !('prompt_cache_retention' in payload || 'prompt_cache_options' in payload);
+  const lifetimeKnown = longWritesReported || r.write12h === r.write || !('prompt_cache_retention' in payload || 'prompt_cache_options' in payload);
   const exact = writes !== undefined && lifetimeKnown;
   const lowerWrites = writes ?? 0;
   const upperWrites = writes ?? (input - cached);

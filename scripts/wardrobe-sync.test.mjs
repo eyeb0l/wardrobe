@@ -80,6 +80,25 @@ test('browser migration retains edits after a failed request and only clears an 
   assert.ok(!values.has(EDITS_KEY));assert.ok(values.has('open-wardrobe-legacy-backup-v1'));
 });
 
+test('a second browser migration merges into the existing backup instead of erasing skipped edits', async () => {
+  const values = new Map([[EDITS_KEY, JSON.stringify({ one: { name: 'Legacy skipped edit' } })], [DELETED_KEY, '[]']]);
+  const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+  // Another old tab changes only DELETED_KEY while the first migration is in flight.
+  const firstNotice = await migrateBrowserEdits(storage, async () => {
+    values.set(DELETED_KEY, JSON.stringify(['two']));
+    return { skipped: ['one'] };
+  });
+  assert.match(firstNotice, /backup/i);
+  assert.equal(values.has(EDITS_KEY), false);
+  assert.equal(values.get(DELETED_KEY), JSON.stringify(['two']));
+  // Second migration runs for the remaining deletion list; prior skipped edit must survive in backup.
+  await migrateBrowserEdits(storage, async () => ({ skipped: [] }));
+  assert.equal(values.has(DELETED_KEY), false);
+  const backup = JSON.parse(values.get('open-wardrobe-legacy-backup-v1'));
+  assert.deepEqual(backup.edits, { one: { name: 'Legacy skipped edit' } });
+  assert.deepEqual(backup.deleted, ['two']);
+});
+
 test('malformed manifests and legacy edits fail without replacing stored data',async t=>{
   const h=await fixture(t);const file=path.join(h.data,'library.json');
   const before=await readFile(file,'utf8');
