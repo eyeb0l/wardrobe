@@ -21,9 +21,7 @@ export async function loadCropPhoto(file, kind) {
 export async function encodeModeledCrop(photo, kind, framing) {
   const crop = modeledCrop(photo.width, photo.height, kind, framing);
   const canvas = document.createElement("canvas");
-  const unitX = kind === "outfit" ? 1 : 3;
-  const unitY = kind === "outfit" ? 1 : 2;
-  const minimumUnits = kind === "outfit" ? 512 : 256;
+  const { unitX, unitY, minimumUnits } = crop;
   let units = crop.outputWidth / unitX;
   try {
     const context = canvas.getContext("2d");

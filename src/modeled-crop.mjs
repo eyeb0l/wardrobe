@@ -17,6 +17,7 @@ export function modeledCrop(width, height, kind, { zoom = 1, x = 0.5, y = 0.5 } 
     x: clamp(Number.isFinite(x) ? x : 0.5, 0, 1) * (width - cropWidth),
     y: clamp(Number.isFinite(y) ? y : 0.5, 0, 1) * (height - cropHeight),
     width: cropWidth, height: cropHeight, maxZoom,
+    unitX, unitY, minimumUnits: minimum,
     outputWidth: outputUnits * unitX, outputHeight: outputUnits * unitY,
   };
 }
