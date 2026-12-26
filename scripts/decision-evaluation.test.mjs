@@ -85,7 +85,7 @@ test("threshold replay separates missed defects, false warnings, uncertainty and
   assert.equal(fidelity.confusion.clear.unknown, 2); assert.equal(report.providerUsage.refusals, 1);
   assert.equal(report.confirmation.threshold, .75); assert.equal(report.confirmation.casesWithMissedDefects, 1);
   assert.equal(report.providerUsage.usage.inputTokens.observed, 4000); assert.equal(report.providerUsage.cost.knownCalls, 4);
-  assert.match(renderDecisionEvaluation(report), /Confirmation.*1.*1.*1/s);
+  assert.match(renderDecisionEvaluation(report), /^\| Confirmation \| 1 \| 1 \| 1 \| 0 \|$/m);
 });
 
 test("offline plan needs no credential and live gates stop before any network call", async t => {
@@ -178,13 +178,13 @@ test("manifest prevents family leakage, escaping paths, missing piece evidence a
 
 test("call cap, ledger lock and corrupt saved answers fail closed", async t => {
   const h = await fixture(t, [caseRecord("one"), caseRecord("two")]);
-  await assert.rejects(runDecisionEvaluation({ ...h, run: true, maxCalls: 1 }), /exceed its call limit/);
+  await assert.rejects(runDecisionEvaluation({ ...h, run: true, maxCalls: 1, fetch: async () => { throw new Error("must not dispatch"); } }), /exceed its call limit/);
   await mkdir(path.join(h.outDir, ".runner-lock"));
   await assert.rejects(runDecisionEvaluation(h), /locked/); await rm(path.join(h.outDir, ".runner-lock"), { recursive: true });
   const result = await runDecisionEvaluation({ ...h, run: true, maxCalls: 2, fetch: async (_, init) => Response.json(responseFor(JSON.parse(init.body))) });
   const ledger = JSON.parse(await readFile(result.ledgerPath, "utf8")); ledger.attempts.one.result.answers[0].choice = "fabricated";
   await writeFile(result.ledgerPath, JSON.stringify(ledger));
-  await assert.rejects(runDecisionEvaluation({ ...h, run: true, maxCalls: 2 }), /Recorded answers are invalid/);
+  await assert.rejects(runDecisionEvaluation({ ...h, run: true, maxCalls: 2, fetch: async () => { throw new Error("must not dispatch"); } }), /Recorded answers are invalid/);
   // Falsy JSON values in ledger.json must fail closed without overwriting or dispatching calls.
   for (const falsy of ["null", "false", "0", '""', "[]"]) {
     let calls = 0;

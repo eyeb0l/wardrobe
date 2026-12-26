@@ -106,10 +106,12 @@ test('attempts record request settings, moderation details and token usage for t
   const dir = await fixture(t);
   const attempt = generationAttempt(dir, context);
   await attempt.start({ model: 'gpt-image-2.6-sunburst', baseUrl: 'https://provider.invalid', prompt: 'prompt', settings: { complexity: 'low', moderation: 'low', markup: true } });
-  attempt.observe({ status: 400 }, { error: { code: 'moderation_blocked', moderation_details: { moderation_stage: 'output', categories: ['sexual', 'https://secret.invalid'] } } });
+  attempt.observe({ status: 400 }, { error: { code: 'moderation_blocked', moderation_details: { moderation_stage: 'output', categories: ['sexual', 'https://secret.invalid'] } },
+    usage: { input_tokens: 330, input_tokens_details: { image_tokens: 300, text_tokens: 30 }, output_tokens: 1000, output_tokens_details: { image_tokens: 900, text_tokens: 100 } } });
   await attempt.finish(false, new Error('PRIVATE ERROR'));
   const [record] = await readTelemetry(dir);
   assert.deepEqual([record.complexity, record.moderation, record.markup, record.moderationStage, record.moderationCategories], ['low', 'low', true, 'output', ['sexual']]);
+  assert.deepEqual(record.usage, { inputImageTokens: 300, inputTextTokens: 30, outputImageTokens: 900 });
   const report = summarizeTelemetry([
     record,
     attempt2('episode-a', { complexity: 'high', usage: { inputImageTokens: 100, inputTextTokens: 10, outputImageTokens: 800 } }, 4),

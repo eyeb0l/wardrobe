@@ -72,7 +72,7 @@ test("durable log writes dispatch intent, links shared/cache results and counts 
 test("quota blocks, HTTP errors and timeouts retain distinct dispatch and unknown-cost states", async t => {
   const dir = await directory(t), usageLog = decisionUsageLog(dir, "preflight");
   await assert.rejects(decide(options({ usageLog, beforePaidCall: async () => { throw Object.assign(new Error("PRIVATE quota"), { status: 429 }); }, fetch: transport })), { status: 429 });
-  await assert.rejects(decide(options({ usageLog, fetch: async () => new Response("PRIVATE error", { status: 401, headers: { "x-request-id": env.OPENAI_API_KEY } }) })), { status: 502 });
+  await assert.rejects(decide(options({ usageLog, fetch: async () => new Response("PRIVATE error", { status: 401, headers: { "x-request-id": `req_${env.OPENAI_API_KEY}` } }) })), { status: 502 });
   await assert.rejects(decide(options({ usageLog, timeoutMs: 100, fetch: async () => new Promise(() => {}) })), { status: 504 });
   const records = await readDecisionUsage(dir), report = summarizeDecisionUsage(records, DECISIONS_LUNA_PRICING);
   assert.equal(report.blocked, 1); assert.equal(report.providerCalls, 2); assert.equal(report.failed, 2);
@@ -131,6 +131,9 @@ test("pricing uses the Decisions endpoint's input-only range, never assumes a cu
 
 test("corrupt usage records fail visibly rather than disappearing from the denominator", async t => {
   const dir = await directory(t); await fs.mkdir(path.join(dir, "decision-usage"));
-  await fs.writeFile(path.join(dir, "decision-usage", `${randomUUID()}.json`), JSON.stringify({ version: 1 }));
-  await assert.rejects(readDecisionUsage(dir), /Decision usage identifier|Invalid decision usage/);
+  const id = randomUUID(), file = path.join(dir, "decision-usage", `${id}.json`);
+  await fs.writeFile(file, JSON.stringify({ version: 1, id: randomUUID() }));
+  await assert.rejects(readDecisionUsage(dir), /Decision usage identifier/);
+  await fs.writeFile(file, JSON.stringify({ version: 1, id }));
+  await assert.rejects(readDecisionUsage(dir), /Invalid decision usage/);
 });

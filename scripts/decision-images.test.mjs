@@ -11,13 +11,15 @@ async function image(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "wardrobe-decision-image-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const file = path.join(dir, "source.png");
-  const bytes = await sharp({ create: { width: 1200, height: 900, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toBuffer();
+  const bytes = await sharp({ create: { width: 1200, height: 900, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+    .withExif({ IFD0: { Make: "SyntheticTest" } }).png().toBuffer();
   await fs.writeFile(file, bytes);
   return { file, bytes };
 }
 
 test("decision evidence is a bounded metadata-free image and preserves the source", async t => {
   const { file, bytes } = await image(t);
+  assert.ok((await sharp(bytes).metadata()).exif, "the source has metadata to strip");
   const prepared = await prepareDecisionImage(file);
   const output = Buffer.from(prepared.image_url.split(",")[1], "base64");
   const metadata = await sharp(output).metadata();

@@ -46,10 +46,11 @@ test("reports separate repeat noise from batch changes and expose missing finali
 
 test("offline planning prepares a bounded run without model calls or credentials", async t => {
   const h = await setup(t);
-  const plan = await runDiscoverySensitivity({ ...h.options, env: {}, fetch: async () => { assert.fail("Offline planning must not dispatch"); } });
+  const fetch = async () => { assert.fail("Offline planning must not dispatch"); };
+  const plan = await runDiscoverySensitivity({ ...h.options, env: {}, fetch });
   assert.equal(plan.maximumProviderCalls, 18); assert.equal(plan.plannedTrials, 6); assert.equal(plan.providerCalls, 0);
   assert.equal(plan.dryRun, true); assert.deepEqual(plan.candidateCounts, [24]);
-  await assert.rejects(runDiscoverySensitivity({ ...h.options, run: true, maxCalls: 17 }), /upper bound of 18/);
+  await assert.rejects(runDiscoverySensitivity({ ...h.options, run: true, maxCalls: 17, fetch }), /upper bound of 18/);
 });
 
 test("live harness bypasses caches, measures all layouts and persists a private exclusive call ledger", async t => {
@@ -74,7 +75,9 @@ test("live harness bypasses caches, measures all layouts and persists a private 
   assert.equal(result.usage.providerCalls, 18); assert.equal(result.usage.cacheHits, 0);
   assert.ok(peak <= 2);
   assert.ok(result.comparisons.some(item => item.kind === "batch-membership-and-order" && item.screening.maximumScoreChange > 0));
-  assert.ok(result.comparisons.filter(item => item.kind === "repeat-noise").every(item => item.screening.maximumScoreChange === 0));
+  const repeats = result.comparisons.filter(item => item.kind === "repeat-noise");
+  assert.deepEqual(repeats.map(item => item.layout).sort(), ["original", "reverse-batches", "shuffle-1"]);
+  assert.ok(repeats.every(item => item.screening.maximumScoreChange === 0));
   const raw = await readFile(result.ledgerPath, "utf8");
   assert.doesNotMatch(raw, /fake-test-key|data:image\/|image_url|Authorization/);
   await assert.rejects(runDiscoverySensitivity({ ...h.options, run: true, maxCalls: 18, fetch }), { code: "EEXIST" });
@@ -86,7 +89,10 @@ test("provider failure stops evaluation with unattempted trials visible and no r
   const result = await runDiscoverySensitivity({ ...h.options, run: true, maxCalls: 18,
     fetch: async () => { calls++; return new Response("unavailable", { status: 503 }); } });
   assert.equal(result.failedTrials, 1); assert.equal(result.unattemptedTrials, 5);
-  assert.ok(calls <= 2); assert.equal(result.reservedCalls, calls);
+  // A second screening worker may already have dispatched.
+  assert.ok(calls >= 1 && calls <= 2); assert.equal(result.reservedCalls, calls);
+  const ledger = JSON.parse(await readFile(result.ledgerPath, "utf8"));
+  assert.ok(ledger.usageRecords.some(record => record.httpStatus === 503));
   assert.deepEqual(result.comparisons, []);
 });
 
