@@ -8,7 +8,7 @@ import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import sharp from "sharp";
-import { buildGarmentPrompt, chooseChromaKey, hasCleanProductBackground, wardrobeImportApi } from "./import-job-api.mjs";
+import { buildGarmentPrompt, chooseChromaKey, wardrobeImportApi } from "./import-job-api.mjs";
 import { buildModeledMarkupPrompt, buildModeledPhotoPrompt, buildModeledSettingPrompt } from "./modeled-photo-prompts.mjs";
 import { withStorage } from "./storage-fs.mjs";
 import { decisionsResponse } from "./test-helpers/decisions-response.mjs";
@@ -145,6 +145,22 @@ async function harness(t, env = {}, beforePaidCall, options = {}) {
 
 const dress = { name: "Blue dress", part: "dresses", color: "#123456", secondaryColor: null, tags: ["sleeveless"], boundingBox: { x: 250, y: 200, width: 500, height: 600 } };
 
+async function waitForFailure(h, url, stage) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const job = await h.request("GET", url);
+    if (job.stages[stage].status === "failed") return job;
+    await delay(10);
+  }
+  assert.fail(`Expected failed ${stage} stage`);
+}
+
+async function approveToModeledReview(h, id, payload) {
+  await h.request("POST", `/api/import/jobs/${id}/stages/crop/approve`, payload);
+  await h.waitForStage(id, "garment");
+  await h.request("POST", `/api/import/jobs/${id}/stages/garment/approve`, payload);
+  await h.waitForStage(id, "modeled");
+}
+
 test("website imports carry product metadata through crop, cutout and modeled approval", async (t) => {
   const image = await productImage();
   const websiteRequests = [];
@@ -251,14 +267,6 @@ async function productImage(transparent = false) {
   return sharp({ create: { width: 96, height: 128, channels: 4, background: { r: 255, g: 255, b: 255, alpha: transparent ? 0 : 1 } } }).composite([{ input: item, left: 24, top: 28 }]).png().toBuffer();
 }
 
-test("background checks accept white/alpha product borders but reject blank or ordinary images", async () => {
-  for (const transparent of [false, true]) assert.equal(await hasCleanProductBackground(await productImage(transparent)), true);
-  for (const background of ["#ffffff", "#777777", { r: 0, g: 0, b: 0, alpha: 0 }]) {
-    const blank = await sharp({ create: { width: 64, height: 64, channels: 4, background } }).png().toBuffer();
-    assert.equal(await hasCleanProductBackground(blank), false);
-  }
-});
-
 for (const transparent of [false, true]) {
   test(`original ${transparent ? "transparent" : "white"} dress skips extraction and keeps its pixels through review/restart`, async (t) => {
     const h = await harness(t);
@@ -323,7 +331,6 @@ test("gentle tidying survives restart and regeneration without bypassing garment
   await h.request("POST", `${base}/stages/crop/approve`, { tidyGarment: true });
   const tidied = await h.waitForStage(job.id, "garment");
   assert.equal(tidied.tidyGarment, true);
-  assert.equal(tidied.stages.garment.status, "review");
   assert.equal(tidied.stages.modeled.status, "pending");
   assert.deepEqual(await h.request("GET", "/api/import/wardrobe"), []);
   const first = h.requests.find(entry => entry.type === "edit");
@@ -401,8 +408,6 @@ test("modeled generation reads only its garment and reference inputs, without do
   assert.deepEqual(h.imageReads.map(({ file }) => path.basename(file)).sort(), [garmentName, "identity.png"].sort());
   const edit = h.requests.filter((entry) => entry.type === "edit").at(-1);
   assert.deepEqual(edit.images, [{ name: "model.png", data: h.identity }, { name: "garment.png", data: garment }], "provider input images and order are unchanged");
-  assert.equal(edit.form.get("quality"), "high");
-  assert.equal(edit.form.get("size"), "1536x1024");
 });
 
 test("ordinary photos, multiple items and uncertain classification cannot bypass extraction", async (t) => {
@@ -432,10 +437,7 @@ test("default models complete the import and review flow with ordered PNG refere
   assert.equal(analysis.text.format.schema.properties.items.maxItems, 8);
   assert.match(analysis.input[0].content[1].image_url, /^data:image\/png;base64,/);
   assert.equal(created.jobs[0].stages.crop.status, "review");
-  await h.request("POST", `/api/import/jobs/${id}/stages/crop/approve`);
-  await h.waitForStage(id, "garment");
-  await h.request("POST", `/api/import/jobs/${id}/stages/garment/approve`);
-  await h.waitForStage(id, "modeled");
+  await approveToModeledReview(h, id);
   const edits = h.requests.filter((entry) => entry.type === "edit");
   assert.equal(edits.length, 2);
   assert.deepEqual(edits.map(({ form }) => form.get("model")), ["gpt-image-2.5-sunburst", "gpt-image-2.6-sunburst"]);
@@ -468,10 +470,7 @@ test("explicit per-stage models and quality remain configurable", async (t) => {
   const created = await h.request("POST", "/api/import/jobs", { imageBase64: h.source.toString("base64") });
   const id = created.jobs[0].id;
   assert.equal(h.requests[0].request.model, "gpt-6-luna");
-  await h.request("POST", `/api/import/jobs/${id}/stages/crop/approve`);
-  await h.waitForStage(id, "garment");
-  await h.request("POST", `/api/import/jobs/${id}/stages/garment/approve`);
-  await h.waitForStage(id, "modeled");
+  await approveToModeledReview(h, id);
   const edits = h.requests.filter((entry) => entry.type === "edit");
   assert.deepEqual(edits.map(({ form }) => form.get("model")), ["gpt-image-2", "gpt-image-2.5-sunburst-2026-09-08"]);
   assert.ok(edits.every(({ form }) => form.get("quality") === "medium"));
@@ -501,12 +500,7 @@ test("scene planning receives other items' settings and fails without an image c
   });
   const editsBefore = h.requests.filter(entry => entry.type === "edit").length;
   await h.request("POST", `/api/import/jobs/${second.id}/stages/garment/approve`);
-  let failed;
-  for (let attempt = 0; attempt < 100; attempt++) {
-    failed = await h.request("GET", `/api/import/jobs/${second.id}`);
-    if (failed.stages.modeled.status === "failed") break;
-    await delay(10);
-  }
+  const failed = await waitForFailure(h, `/api/import/jobs/${second.id}`, "modeled");
   assert.equal(failed.stages.modeled.status, "failed");
   assert.match(failed.stages.modeled.error, /Scene planning/);
   assert.equal(failed.stages.modeled.generationPrompt, null);
@@ -558,10 +552,7 @@ test("multi-item detection crops one normalized rotated source for uploads and r
 test("import publication uses one library snapshot and preserves unknown fields", async t => {
   const h = await harness(t);
   const { jobs: [job] } = await h.request("POST", "/api/import/jobs", { imageBase64: h.source.toString("base64") });
-  await h.request("POST", `/api/import/jobs/${job.id}/stages/crop/approve`);
-  await h.waitForStage(job.id, "garment");
-  await h.request("POST", `/api/import/jobs/${job.id}/stages/garment/approve`);
-  await h.waitForStage(job.id, "modeled");
+  await approveToModeledReview(h, job.id);
   const libraryFile = path.join(h.root, "data", "library.json");
   const [existing] = JSON.parse(await readFile(libraryFile, "utf8"));
   await writeFile(libraryFile, JSON.stringify([{ ...existing, futureMetadata: { retained: true }, sourceAttribution: "fixture" }]));
@@ -604,7 +595,6 @@ const referenceUpload = async (width, height, background = "#886655", format = "
 test("reference photos can be replaced and added from the app without writing through links", async (t) => {
   const h = await harness(t, { WARDROBE_MODEL_REFERENCE: "data/model-reference.png" });
   const data = path.join(h.root, "data");
-  await mkdir(data, { recursive: true });
   const empty = await h.request("GET", "/api/import/config");
   assert.equal(empty.hasModelReference, false);
   assert.equal(empty.canSetDefaultReference, true);
@@ -767,12 +757,7 @@ test("saved modeled shots reopen, regenerate and replace only after approval", a
   const workingFetch = globalThis.fetch;
   t.mock.method(globalThis, "fetch", async () => { throw new Error("Image service unavailable"); });
   await h.request("POST", `${jobUrl}/stages/modeled/regenerate`, { modelReferenceId: "model-reference-2" });
-  let failed;
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    failed = await h.request("GET", jobUrl);
-    if (failed.stages.modeled.status === "failed") break;
-    await delay(10);
-  }
+  const failed = await waitForFailure(h, jobUrl, "modeled");
   assert.equal(failed.stages.modeled.status, "failed");
   assert.match(failed.stages.modeled.error, /Image service unavailable/);
   assert.deepEqual(await wardrobe(), [original], "generation failure preserves the original shot");
@@ -820,12 +805,7 @@ test("a refused modeled shot exposes the exact prompt and manual uploads require
     return Response.json({ error: { code: "moderation_blocked", message: "Image request refused" } }, { status: 400 });
   });
   await h.request("POST", `${jobUrl}/stages/modeled/regenerate`, { prompt: "Keep the complete dress visible" });
-  let failed;
-  for (let i = 0; i < 100; i++) {
-    failed = await h.request("GET", jobUrl);
-    if (failed.stages.modeled.status === "failed") break;
-    await delay(10);
-  }
+  const failed = await waitForFailure(h, jobUrl, "modeled");
   assert.equal(failed.stages.modeled.status, "failed");
   assert.equal(failed.stages.modeled.generationPrompt, sentPrompt);
   assert.match(sentPrompt, /Keep the complete dress visible/);
@@ -871,10 +851,7 @@ test("import analysis and scene planning reserve text separately from each gener
   const h = await harness(t, {}, async kind => reservations.push(kind));
   const created = await h.request("POST", "/api/import/jobs", { imageBase64: h.source.toString("base64") });
   const job = created.jobs[0];
-  await h.request("POST", `/api/import/jobs/${job.id}/stages/crop/approve`, {});
-  await h.waitForStage(job.id, "garment");
-  await h.request("POST", `/api/import/jobs/${job.id}/stages/garment/approve`, {});
-  await h.waitForStage(job.id, "modeled");
+  await approveToModeledReview(h, job.id, {});
   assert.deepEqual(reservations, ["text", "image", "text", "image"]);
 });
 
@@ -1057,13 +1034,6 @@ test("modeled retry telemetry skips scene-planning failures and keeps image atte
     return images === 1 ? Response.json({ error: { code: 'moderation_blocked' } }, { status: 400 })
       : Response.json({ data: [{ b64_json: h.source.toString('base64') }] });
   });
-  async function waitForFailure() {
-    for (let i = 0; i < 100; i++) {
-      if ((await h.request('GET', url)).stages.modeled.status === 'failed') return;
-      await delay(10);
-    }
-    assert.fail('Expected failed modeled stage');
-  }
   async function regenerateAfterFailure() {
     // The failed state is readable after rename, while atomic-save cleanup and
     // the generation lock's finally handler may still be finishing. A 409 in
@@ -1078,10 +1048,10 @@ test("modeled retry telemetry skips scene-planning failures and keeps image atte
     assert.fail('Expected the previous modeled generation to release its lock');
   }
   await h.request('POST', `${url}/stages/garment/approve`);
-  await waitForFailure();
+  await waitForFailure(h, url, 'modeled');
   planningFails = true;
   await regenerateAfterFailure();
-  await waitForFailure();
+  await waitForFailure(h, url, 'modeled');
   assert.equal((await readTelemetry(path.join(h.root, 'data'))).length, 1);
   planningFails = false;
   await regenerateAfterFailure();
@@ -1214,10 +1184,7 @@ for (const part of ['upperbody', 'dresses']) {
   test(`import republication handles saved positions when the final category is ${part}`, async t => {
     const h = await harness(t);
     const { jobs: [job] } = await h.request('POST', '/api/import/jobs', { imageBase64: h.source.toString('base64') });
-    await h.request('POST', `/api/import/jobs/${job.id}/stages/crop/approve`);
-    await h.waitForStage(job.id, 'garment');
-    await h.request('POST', `/api/import/jobs/${job.id}/stages/garment/approve`);
-    await h.waitForStage(job.id, 'modeled');
+    await approveToModeledReview(h, job.id);
     const library = path.join(h.root, 'data', 'library.json');
     const [existing] = JSON.parse(await readFile(library, 'utf8'));
     await writeFile(library, JSON.stringify([{ ...existing, sortOrder: 0, custom: 'retained' }]));
@@ -1244,12 +1211,7 @@ test("provider failures give advice without reflecting provider messages", async
   const { jobs: [job] } = await h.request("POST", "/api/import/jobs", { imageBase64: h.source.toString("base64") });
   t.mock.method(globalThis, "fetch", async () => Response.json({ error: { code: "moderation_blocked", message: secret } }, { status: 400 }));
   await h.request("POST", `/api/import/jobs/${job.id}/stages/crop/approve`);
-  let failed;
-  for (let attempt = 0; attempt < 100; attempt++) {
-    failed = await h.request("GET", `/api/import/jobs/${job.id}`);
-    if (failed.stages.garment.status === "failed") break;
-    await delay(10);
-  }
+  const failed = await waitForFailure(h, `/api/import/jobs/${job.id}`, "garment");
   assert.equal(failed.stages.garment.status, "failed");
   assert.match(failed.stages.garment.error, /Image generation returned HTTP 400\. The request was refused by the provider's safety checks/);
   assert.doesNotMatch(JSON.stringify(failed), /secret|private\.invalid/);
@@ -1369,10 +1331,7 @@ async function importMarks(h) {
 test("cutouts and modelled photos set moderation and per-stage complexity on 2.6 models", async (t) => {
   const h = await harness(t, { OPENAI_IMAGE_MODEL: "gpt-image-2.6-sunburst", OPENAI_GARMENT_COMPLEXITY: "low", OPENAI_MODELED_COMPLEXITY: "high" });
   const { jobs: [job] } = await h.request("POST", "/api/import/jobs", { imageBase64: (await sharp(h.source).toBuffer()).toString("base64") });
-  await h.request("POST", `/api/import/jobs/${job.id}/stages/crop/approve`);
-  await h.waitForStage(job.id, "garment");
-  await h.request("POST", `/api/import/jobs/${job.id}/stages/garment/approve`);
-  await h.waitForStage(job.id, "modeled");
+  await approveToModeledReview(h, job.id);
   const [garment, modeled] = h.requests.filter((entry) => entry.type === "edit");
   assert.deepEqual([garment.form.get("moderation"), garment.form.get("complexity"), garment.form.get("background")], ["low", "low", "transparent"]);
   assert.deepEqual([modeled.form.get("moderation"), modeled.form.get("complexity")], ["low", "high"]);

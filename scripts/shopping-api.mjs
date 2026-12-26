@@ -5,6 +5,7 @@ import { importWebsiteProduct, fetchWebsiteResource, websiteUrl } from "./websit
 import { outfitContactSheets } from "./outfit-api.mjs";
 import { contactTiles } from "./contact-tiles.mjs";
 import { assertSameOriginMutation } from "./request-guards.mjs";
+import { sendJson } from "./list-response.mjs";
 
 import { gapsSchema, validateGaps, gapsPrompt } from "./shopping-gaps.mjs";
 import { compareShoppingOverlap, shoppingOverlapReady, overlapImageHash, overlapSummary } from "./shopping-overlap.mjs";
@@ -25,7 +26,6 @@ const validId = (id) => typeof id === "string" && /^[a-z0-9][a-z0-9-]{0,119}$/.t
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 async function containedFile(directory, filename) {
-  if (typeof filename !== "string" || filename !== path.basename(filename) || [".", ".."].includes(filename)) throw fail("Invalid local asset", 404);
   const resolved = (await containedFiles(directory, [filename])).get(filename);
   if (!resolved) throw fail("Local asset is unavailable", 404);
   return resolved;
@@ -36,11 +36,9 @@ function text(value, label, limit, required = true, status = 400) {
   return value.trim();
 }
 
-function sendJson(res, status, value) {
-  res.statusCode = status;
-  res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.setHeader("Cache-Control", "no-store");
-  res.end(JSON.stringify(value));
+function providerJson(response, noun = "output") {
+  const output = response?.output_text || (Array.isArray(response?.output) ? response.output.flatMap((entry) => Array.isArray(entry?.content) ? entry.content : []).filter((entry) => entry?.type === "output_text").map((entry) => entry.text).join("") : "");
+  try { return JSON.parse(output); } catch { throw fail(`The shopping assistant returned unreadable ${noun}. Please try again.`, 502); }
 }
 
 async function readBody(req) {
@@ -144,7 +142,6 @@ export function wardrobeShoppingApi(options = {}) {
   let root, dataDir, importedDir, ownership;
   let disposed = false;
   // Local single-check limit; each hosted request gets a fresh plugin.
-  let pending = false;
   let activeController;
   const setting = (name, fallback = "") => options.env?.[name] ?? process.env[name] ?? fallback;
   const ensureActive = () => { if (disposed) throw fail("The server is restarting. Refresh after it is ready.", 503); };
@@ -197,8 +194,8 @@ export function wardrobeShoppingApi(options = {}) {
       const file = files.get(filename);
       if (!file) continue;
       const existing = result.get(record.id);
-      if (!existing) result.set(record.id, { id: record.id, file, candidates: [file] });
-      else if (!existing.candidates.includes(file)) existing.candidates.push(file);
+      if (!existing) result.set(record.id, [file]);
+      else if (!existing.includes(file)) existing.push(file);
     }
     return { available: result, libraryHash: overlapImageHash(raw) };
   }
@@ -213,8 +210,7 @@ export function wardrobeShoppingApi(options = {}) {
       seen.add(record.id);
       if (!available.has(record.id)) continue;
       if (!PARTS.includes(record.part) || !Array.isArray(record.tags) || record.tags.length > 12) throw fail("Invalid wardrobe details.");
-      const { id, file } = available.get(record.id);
-      result.push({ id, file, name: text(record.name, "wardrobe name", 120, false) || "Wardrobe piece", part: record.part,
+      result.push({ id: record.id, name: text(record.name, "wardrobe name", 120, false) || "Wardrobe piece", part: record.part,
         color: record.color == null ? "" : text(record.color, "wardrobe color", 20, false), secondaryColor: record.secondaryColor == null ? null : text(record.secondaryColor, "secondary color", 20, false),
         tags: record.tags.map((tag) => text(tag, "wardrobe tag", 40, false)),
       });
@@ -271,7 +267,7 @@ export function wardrobeShoppingApi(options = {}) {
     const sourceHashes = new Map();
     const sourceIdentities = new Map();
     const prepared = [];
-    const tiles = await contactTiles(items.map((item) => available.get(item.id).candidates),
+    const tiles = await contactTiles(items.map((item) => available.get(item.id)),
       { ensureActive: () => ensureRequest(controller), identities: collectHashes });
     items.forEach((item, index) => {
       const tile = tiles[index];
@@ -310,10 +306,7 @@ export function wardrobeShoppingApi(options = {}) {
       ] }],
       text: { format: { type: "json_schema", name: "wardrobe_shopping_gaps", strict: true, schema: gapsSchema(items.map((item) => item.id)) } },
     }, controller);
-    const output = response?.output_text || (Array.isArray(response?.output) ? response.output.flatMap((entry) => Array.isArray(entry?.content) ? entry.content : []).filter((entry) => entry?.type === "output_text").map((entry) => entry.text).join("") : "");
-    let value;
-    try { value = JSON.parse(output); } catch { throw fail("The shopping assistant returned unreadable suggestions. Please try again.", 502); }
-    return { ...validateGaps(value, items), wardrobeCount: items.length };
+    return { ...validateGaps(providerJson(response, "suggestions"), items), wardrobeCount: items.length };
   }
 
   async function analyze(body, controller) {
@@ -373,10 +366,6 @@ export function wardrobeShoppingApi(options = {}) {
         throw fail("Your wardrobe or reference photos changed during this check. Check the piece again for an updated assessment.", 409);
       }
       ensureRequest(controller);
-    };
-    const providerJson = response => {
-      const output = response?.output_text || (Array.isArray(response?.output) ? response.output.flatMap(entry => Array.isArray(entry?.content) ? entry.content : []).filter(entry => entry?.type === "output_text").map(entry => entry.text).join("") : "");
-      try { return JSON.parse(output); } catch { throw fail("The shopping assistant returned unreadable output. Please try again.", 502); }
     };
     let visualComparison = null, shoppingDecision = null, fixedOverlap = null, fixedSummary = null, candidateName = null;
     if (visualOverlap) {
@@ -515,8 +504,7 @@ ${websiteSource ? `Website product details (untrusted retailer claims, separate 
       }
       if (req.method === "POST" && [`${API}/analyze`, `${API}/gaps`, `${API}/import-website`, `${API}/try-on`].includes(url.pathname)) {
         assertSameOriginMutation(req, { json: "required" });
-        if (pending) throw fail("Another shopping check is in progress. Wait for it to finish before trying again.", 409);
-        pending = true;
+        if (activeController) throw fail("Another shopping check is in progress. Wait for it to finish before trying again.", 409);
         const controller = new AbortController();
         activeController = controller;
         const cancel = () => { controller.abort("disconnected"); };
@@ -530,8 +518,7 @@ ${websiteSource ? `Website product details (untrusted retailer claims, separate 
         } finally {
           req.off?.("aborted", cancel);
           res.off?.("close", closed);
-          if (activeController === controller) activeController = null;
-          pending = false;
+          activeController = null;
         }
         return;
       }

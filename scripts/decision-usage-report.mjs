@@ -1,16 +1,8 @@
-import { skillStorage } from "./skill-storage.mjs";
-import { withStorage } from "./storage-fs.mjs";
+import { readUsageRecords } from "./skill-storage.mjs";
 import { readDecisionUsage, summarizeDecisionUsage, DECISIONS_LUNA_PRICING } from "./decision-usage.mjs";
 
 try {
-  const options = {};
-  for (let index = 2; index < process.argv.length; index++) {
-    const key = process.argv[index];
-    if (!["--target", "--data-dir"].includes(key) || !process.argv[index + 1] || process.argv[index + 1].startsWith("--")) throw new Error("Invalid arguments");
-    options[key === "--target" ? "target" : "dataDir"] = process.argv[++index];
-  }
-  const storage = await skillStorage(options);
-  const records = await withStorage(storage.store, () => readDecisionUsage(storage.dataDir));
+  const records = await readUsageRecords(process.argv.slice(2), readDecisionUsage);
   const groups = new Map();
   for (const record of records) {
     const dimensions = { purpose: record.purpose, model: record.model, provider: record.provider };

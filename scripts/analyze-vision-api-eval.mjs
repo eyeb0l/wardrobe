@@ -2,12 +2,11 @@
 // Offline matched-case analysis. Repeated calls are averaged within a case;
 // family bootstrap retains every correlated view/prompt/repeat together.
 import fs from 'node:fs';
-import {summary} from './score-vision-api-eval.mjs';
+import {summary,TASK_WEIGHTS as weights} from './score-vision-api-eval.mjs';
 const [scoresPath,suitePath,outputPath,baseline='luna-medium',challenger]=process.argv.slice(2);
 if(!challenger)throw Error('SCORES SUITE OUTPUT BASELINE CHALLENGER');
 const {rows}=JSON.parse(fs.readFileSync(scoresPath));const suite=JSON.parse(fs.readFileSync(suitePath));
 const CONFIRMATION_SPLITS=new Set(['confirm','confirmation']);
-const weights={detection:35,curation:30,shopping:20,scene:10,accessories:5};
 const cases=[];
 for(const c of suite.cases.filter(c=>CONFIRMATION_SPLITS.has(c.split))){
  const a=rows.filter(r=>r.caseId===c.id&&r.config===baseline),b=rows.filter(r=>r.caseId===c.id&&r.config===challenger);

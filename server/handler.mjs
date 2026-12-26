@@ -1,12 +1,10 @@
-import { start } from "workflow/api";
 import { waitUntil } from "@vercel/functions";
 import { createCloudStore } from "../scripts/cloud-store.mjs";
 import { withStorage, readFile } from "../scripts/storage-fs.mjs";
 import { createPlugin, DATA_ROOT } from "./plugins.mjs";
 import { sendDisplayImage, sendOriginalImage } from "../scripts/display-image.mjs";
 import { createTask, readTask, saveTask, reservePaidCall } from "./task-store.mjs";
-import { generateWardrobe } from "./generation-workflow.mjs";
-import { recoverOutbox } from "./outbox.mjs";
+import { dispatchTask, recoverOutbox } from "./outbox.mjs";
 import { maintenance } from "./maintenance.mjs";
 import { hostedEnabled } from "./hosted-enabled.mjs";
 import { outsideRequestLease, leaseFreeRequests } from "./request-lease.mjs";
@@ -27,7 +25,7 @@ export function createHandler({
   schedule = waitUntil,
   now = () => Date.now(),
   createPlugin: pluginFactory = createPlugin,
-  startWorkflow = start,
+  dispatch = dispatchTask,
   maintenanceHandler = maintenance,
 } = {}) {
   let lastRecovery = 0;
@@ -85,8 +83,7 @@ export function createHandler({
         } catch (error) { if (error.code !== "ENOENT") throw error; }
       }
       // The library's image route only requires an existing file in imported/.
-      // Avoid loading every import job for each gallery thumbnail. Authentication
-      // and the production gate above still apply to every request.
+      // Skip plugin setup and an extra stat; auth and the production gate still apply.
       const libraryImage = pathname.match(/^\/api\/import\/library\/([\w.-]+\.(?:png|jpe?g|webp))$/i);
       if (readOnly && libraryImage) {
         const file = `${DATA_ROOT}/imported/${libraryImage[1]}`;
@@ -107,8 +104,7 @@ export function createHandler({
         scheduleTask: async (payload) => {
           const task = await createTask(payload);
           try {
-            const run = await startWorkflow(generateWardrobe, [task.id]);
-            await saveTask({ ...task, runId: run.runId, dispatchedAt: new Date().toISOString() });
+            await dispatch(task);
           } catch (error) {
             // If dispatch was accepted but acknowledgement was lost, its worker
             // sees this failed record and cannot spend again.

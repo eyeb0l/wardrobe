@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { emptyDecisionUsage, normalizeDecisionUsage, newDecisionUsageId } from "./decision-usage.mjs";
+import { createHash, randomUUID } from "node:crypto";
+import { emptyDecisionUsage, normalizeDecisionUsage } from "./decision-usage.mjs";
 
 export const DECISIONS_MODEL = "gpt-6-luna";
 export const hashEvidence = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -95,7 +95,7 @@ async function runDecision({ input, questions, namespace, version = 1, env = pro
   if (bodyBytes > 8 * 1024 * 1024) throw fail("These images are too large to check together. You can still review them yourself.", 422);
   if (!["default", "bypass"].includes(cacheMode)) throw fail("Invalid image check cache mode.", 422);
   const key = hashRequest([namespace, endpoint, env.OPENAI_API_KEY, version], body);
-  const started = Date.now(), id = newDecisionUsageId();
+  const started = Date.now(), id = randomUUID();
   const record = { id, attemptId: id, model, requestHash: hashRequest([version], body), source: "provider", outcome: "unknown",
     dispatchState: "not-sent", startedAt: new Date(started).toISOString(), finishedAt: null, elapsedMs: null,
     imageCount: Array.isArray(input) ? input.flatMap(message => message.content).filter(part => part.type === "input_image").length : 0,

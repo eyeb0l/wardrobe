@@ -605,5 +605,3 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
   // every remaining reference and observes a seven-day grace period before deletion.
   return store;
 }
-
-export const initialize = (options) => createCloudStore(options).initialize();

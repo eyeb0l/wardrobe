@@ -1,4 +1,3 @@
-import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createCloudStore } from './cloud-store.mjs';
 import { initBackup, openBackup, withBackupLock, exportBackup, verifyBackup, listSnapshots, restoreLocal, restoreCloud, backupStatus, pruneBackups } from './backup-core.mjs';
@@ -140,7 +139,7 @@ export async function runBackupCli(args = process.argv.slice(2), { createStore =
     return 1;
   }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   process.umask(0o077);
   const code = await runBackupCli(process.argv.slice(2));
   if (code) process.exitCode = code;

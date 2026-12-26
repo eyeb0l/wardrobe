@@ -110,6 +110,16 @@ export async function withImageVersions(records, fields, fileFor) {
 const REVALIDATE = 'private, no-cache';
 const KEEP = 'private, max-age=31536000, immutable';
 
+function sendConditionalImage(res, result, contentType, cacheControl) {
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Cache-Control', cacheControl);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('ETag', result.etag);
+  if (result.notModified) { res.statusCode = 304; res.end(); }
+  else { res.setHeader('Content-Length', result.bytes.length); res.end(result.bytes); }
+  return true;
+}
+
 // Called only after each existing route has authorized and validated its file.
 // Original URLs keep returning the untouched originals.
 export async function sendDisplayImage(req, res, file, url) {
@@ -120,15 +130,9 @@ export async function sendDisplayImage(req, res, file, url) {
     ? store.displayImage(file, width, req.headers['if-none-match'])
     : localVariant(file, width, req.headers['if-none-match']));
   const requested = url.searchParams.get('v');
-  res.setHeader('Content-Type', 'image/webp');
   // An address carrying the current version can never show a different image,
   // so the browser need not ask again. Anything else revalidates as before.
-  res.setHeader('Cache-Control', requested && result.version && requested === result.version ? KEEP : REVALIDATE);
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('ETag', result.etag);
-  if (result.notModified) { res.statusCode = 304; res.end(); }
-  else { res.setHeader('Content-Length', result.bytes.length); res.end(result.bytes); }
-  return true;
+  return sendConditionalImage(res, result, 'image/webp', requested && result.version && requested === result.version ? KEEP : REVALIDATE);
 }
 
 const ORIGINAL_IMAGE_TYPES = new Map([
@@ -149,11 +153,13 @@ export async function sendOriginalImage(req, res, file, contentType = originalIm
   const store = currentStorage();
   if (!store?.originalImage) return false;
   const result = await store.originalImage(file, req.headers['if-none-match']);
+  return sendConditionalImage(res, result, contentType, REVALIDATE);
+}
+
+export async function sendImage(req, res, file, url, { cacheControl = 'no-store', contentType = originalImageContentType(file) } = {}) {
+  if (await sendDisplayImage(req, res, file, url)) return;
+  if (await sendOriginalImage(req, res, file, contentType)) return;
   res.setHeader('Content-Type', contentType);
-  res.setHeader('Cache-Control', 'private, no-cache');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('ETag', result.etag);
-  if (result.notModified) { res.statusCode = 304; res.end(); }
-  else { res.setHeader('Content-Length', result.bytes.length); res.end(result.bytes); }
-  return true;
+  res.setHeader('Cache-Control', cacheControl);
+  res.end(await readFile(file));
 }

@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
 import { matchesETag } from "./display-image.mjs";
 
+export function sendJson(res, status, value) {
+  res.statusCode = status;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  res.end(JSON.stringify(value));
+}
+
 // Lists are polled. An unchanged list answers 304 with no body, so the browser
 // keeps the copy it already rendered. Nothing is stored: it stays no-store.
 export function sendListJson(req, res, value) {

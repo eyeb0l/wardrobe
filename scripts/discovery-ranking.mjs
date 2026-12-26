@@ -14,10 +14,6 @@ export function promoteDiscoveryBatch(rankings) {
   return ordered.filter((row, index) => index < 3 || row.match >= cutoff - .05).slice(0, 6);
 }
 
-export function maximumDiscoveryCalls(candidateCount) {
-  return candidateCount;
-}
-
 // Each request sees just one candidate and its own visual evidence. Preserve
 // the evaluated absolute rubric, the shared two-request bound and one deadline.
 export async function rankDiscovery({ candidates, scoreBatch, ensureActive = () => {} }) {

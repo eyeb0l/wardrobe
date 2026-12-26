@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
-import { processChromaBackground, removeChromaBackground, frameTransparentGarment } from './import-job-api.mjs';
+import { processChromaBackground, removeChromaBackground, frameTransparentGarment } from './chroma-processing.mjs';
 
 const size = 96;
 const rgb = (hex) => [1, 3, 5].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16));

@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { normalizeModeledSetting } from './modeled-photo-prompts.mjs';
 import * as local from 'node:fs/promises';
-import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
@@ -78,26 +77,20 @@ function normalizeItem(item) {
   };
 }
 
-async function validatePng(file, slug) {
-  const bytes = await readFile(file);
+async function validatePng(file, slug, { modeled = false } = {}) {
+  const bytes = await local.readFile(file);
   const image = sharp(bytes, { limitInputPixels: 64e6 });
   const metadata = await image.metadata();
   if (metadata.format !== "png") throw new Error(`${slug}: ${path.basename(file)} is not a PNG`);
-  if (!metadata.hasAlpha) throw new Error(`${slug}: PNG has no alpha channel`);
+  if (modeled) {
+    if (!metadata.width || !metadata.height) throw new Error(`${slug}: modeled PNG has invalid dimensions`);
+  } else if (!metadata.hasAlpha) throw new Error(`${slug}: PNG has no alpha channel`);
   const stats = await image.stats();
-  const alpha = stats.channels[3];
-  if (!alpha || alpha.min !== 0 || alpha.max === 0) throw new Error(`${slug}: PNG must contain transparent and visible pixels`);
+  if (!modeled) {
+    const alpha = stats.channels[3];
+    if (!alpha || alpha.min !== 0 || alpha.max === 0) throw new Error(`${slug}: PNG must contain transparent and visible pixels`);
+  }
   return { bytes, hash: createHash("sha256").update(bytes).digest("hex") };
-}
-
-async function validateModeledPng(file, slug) {
-  const bytes = await readFile(file);
-  const image = sharp(bytes, { limitInputPixels: 64e6 });
-  const metadata = await image.metadata();
-  if (metadata.format !== "png") throw new Error(`${slug}: ${path.basename(file)} is not a PNG`);
-  if (!metadata.width || !metadata.height) throw new Error(`${slug}: modeled PNG has invalid dimensions`);
-  await image.stats();
-  return bytes;
 }
 
 async function stagedFile(directory, filename) {
@@ -110,7 +103,7 @@ async function stagedFile(directory, filename) {
 
 export async function importReviewedClothes({ items, modeled, manifest, selected, dryRun = false }) {
   if (!items || !manifest) throw new Error('--items and --manifest are required');
-  const input = JSON.parse(await readFile(path.resolve(manifest), 'utf8'));
+  const input = JSON.parse(await local.readFile(path.resolve(manifest), 'utf8'));
   if (!Array.isArray(input?.items)) throw new Error('Manifest must contain an items array');
   const accepted = input.items.map(normalizeItem).filter(Boolean);
   if (!accepted.length) throw new Error('Manifest contains no accepted items');
@@ -121,8 +114,9 @@ export async function importReviewedClothes({ items, modeled, manifest, selected
     let modeledBytes, modeledAssetName;
     if (item.modeledFile) {
       if (!modeled) throw new Error(`${item.slug}: --modeled is required`);
-      modeledBytes = await validateModeledPng(await stagedFile(modeled, item.modeledFile), item.slug);
-      modeledAssetName = `${id}-modeled-${createHash('sha256').update(modeledBytes).digest('hex')}.png`;
+      const validated = await validatePng(await stagedFile(modeled, item.modeledFile), item.slug, { modeled: true });
+      modeledBytes = validated.bytes;
+      modeledAssetName = `${id}-modeled-${validated.hash}.png`;
     }
     if (item.modelReferenceId && !validModelReferenceId(item.modelReferenceId)) throw new Error(`${item.slug}: invalid modelReferenceId`);
     prepared.push({ ...item, bytes, uuid, id, assetName: `${id}-garment.png`, modeledBytes, modeledAssetName });
@@ -158,14 +152,13 @@ export async function importReviewedClothes({ items, modeled, manifest, selected
       const index = next.findIndex(record => record.id === item.id);
       const existing = index >= 0 ? next[index] : {};
       if (existing.hidden) throw Object.assign(new Error(`${item.slug}: wardrobe item ${item.id} was deleted and cannot be re-imported automatically; existing tombstone and files were preserved.`), { status: 409 });
-      const referenceId = item.modelReferenceId || existing.modelReferenceId || 'default';
-      if (target === 'cloud' && item.modeledBytes) await store.stat(path.join(dataDir, referenceId === 'default' ? 'model-reference.png' : `${referenceId}.png`));
+      if (target === 'cloud' && item.modeledBytes) await store.stat(path.join(dataDir, item.modelReferenceId === 'default' ? 'model-reference.png' : `${item.modelReferenceId}.png`));
       const image = `/api/import/library/${item.assetName}`;
       const updated = { ...existing, id: item.id, name: item.name, part: item.part, color: item.color,
         secondaryColor: item.secondaryColor, tags: item.tags,
         image, thumbnail: image, modeledImage: item.modeledAssetName ? `/api/import/library/${item.modeledAssetName}` : existing.modeledImage || null,
         importJobId: existing.importJobId || item.uuid,
-        ...(item.modeledBytes ? { modelReferenceId: referenceId, modeledSetting: item.modeledSetting || null } : {}) };
+        ...(item.modeledBytes ? { modelReferenceId: item.modelReferenceId, modeledSetting: item.modeledSetting } : {}) };
       // Like app approvals, a re-import refreshes images but never reverts edits
       // the user saved in the wardrobe, including their category and position.
       if (existing._editVersion) for (const field of editableFields) updated[field] = existing[field];

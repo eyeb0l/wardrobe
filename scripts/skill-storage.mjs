@@ -2,6 +2,7 @@ import * as local from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCloudStore, CLOUD_ROOT } from './cloud-store.mjs';
+import { withStorage } from './storage-fs.mjs';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -34,4 +35,15 @@ export function parseSkillArgs(args, { positional = false, allowPlanOnly = false
     else throw new Error(`Unknown argument: ${key}`);
   }
   return options;
+}
+
+export async function readUsageRecords(args, read) {
+  const options = {};
+  for (let index = 0; index < args.length; index++) {
+    const key = args[index];
+    if (!['--target', '--data-dir'].includes(key) || !args[index + 1] || args[index + 1].startsWith('--')) throw new Error('Invalid arguments');
+    options[key === '--target' ? 'target' : 'dataDir'] = args[++index];
+  }
+  const storage = await skillStorage(options);
+  return withStorage(storage.store, () => read(storage.dataDir));
 }

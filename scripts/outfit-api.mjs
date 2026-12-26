@@ -3,8 +3,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, realpath, stat, writeFile, imageIdentity, containedFiles, currentStorage } from "./storage-fs.mjs";
 import path from "node:path";
 import sharp from "sharp";
-import { sendDisplayImage, sendOriginalImage, withImageVersions } from "./display-image.mjs";
-import { sendListJson } from "./list-response.mjs";
+import { sendImage, withImageVersions } from "./display-image.mjs";
+import { sendJson, sendListJson } from "./list-response.mjs";
 import { normalizeModeledUpload } from "./modeled-upload.mjs";
 import { MODELED_UPLOAD_BODY_BYTES } from "../shared/modeled-upload.mjs";
 import { DEFAULT_MODELED_MODEL, IMAGE_MODERATION, imageComplexity, providerAdvice } from "./image-request.mjs";
@@ -25,13 +25,11 @@ import { mapLimit } from "./map-limit.mjs";
 import { contactThumbnail, contactTiles } from "./contact-tiles.mjs";
 import { WEATHER_BATCH, WEATHER_GUIDANCE, WEATHER_SCHEMA, normalizeWeather, weatherRecord } from "../shared/outfit-weather.mjs";
 import { publicModelReferences } from "./model-reference-url.mjs";
-export { contactThumbnail } from "./contact-tiles.mjs";
 import { OUTFIT_PARTS, pairKey, validateSelection } from "../shared/outfit-selection.mjs";
 
 const API = "/api/outfits";
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const FILE = /^[a-z0-9][a-z0-9._-]*\.png$/i;
-const PARTS = OUTFIT_PARTS;
 const OUTER = ["none", "full-front-opening", "pullover", "closed-uncertain"];
 // Vite reloads its config module before closing the old server. This registry
 // must therefore survive module reloads, rather than being module-local state.
@@ -70,13 +68,6 @@ async function readBody(req, limit = 16 * 1024) {
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
     return value;
   } catch { throw fail("Expected a JSON object"); }
-}
-
-function sendJson(res, status, value) {
-  res.statusCode = status;
-  res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.setHeader("Cache-Control", "no-store");
-  res.end(JSON.stringify(value));
 }
 
 function publicOutfit(outfit, jobId) {
@@ -310,7 +301,7 @@ export function wardrobeOutfitApi(options = {}) {
     return reference;
   }
 
-  async function inventory({ verifyImages = true, verifyImageIds, expectedImageHashes, parts = PARTS } = {}) {
+  async function inventory({ verifyImages = true, verifyImageIds, expectedImageHashes, parts = OUTFIT_PARTS } = {}) {
     const records = await readJson(path.join(dataDir, "library.json"), []);
     if (!Array.isArray(records)) throw fail("The wardrobe library is invalid. Restore library.json before generating.", 503);
     // Fetch fresh file metadata once for the eligible names. Keep records in
@@ -327,8 +318,7 @@ export function wardrobeOutfitApi(options = {}) {
       try {
         const file = files.get(filename);
         if (!file) continue;
-        // Settings only need existing, contained file references. Full decoding
-        // remains required for every selected generation/approval input. Keep
+        // Settings only resolve paths; checked images also verify readable headers. Keep
         // metadata for all garments so pair-reservation checks remain complete.
         // Per-outfit actions need not download unrelated wardrobe images.
         if (verifyImages && (!verifyImageIds || verifyImageIds.has(record.id))) {
@@ -345,11 +335,6 @@ export function wardrobeOutfitApi(options = {}) {
 
   async function manifest() {
     return readManifest(dataDir);
-  }
-
-  async function acceptedOutfits(current) {
-    current ||= await manifest();
-    return current.outfits.filter((item) => item.status === "accepted" && acceptedFilename(item.image)).map((item) => ({ ...item, image: `${API}/images/${acceptedFilename(item.image)}` }));
   }
 
   // Bump this when changing the styling prompt or its output requirements.
@@ -476,7 +461,6 @@ export function wardrobeOutfitApi(options = {}) {
 
   async function weatherImage(outfit) {
     const filename = acceptedFilename(outfit.image);
-    if (!filename) throw fail("A saved look's photo is unavailable. Refresh your collection.", 409);
     const bytes = await readFile(await containedFile(imageDir, filename));
     return sharp(bytes, { limitInputPixels: 64e6 }).rotate().resize({ width: 640, height: 640, fit: "inside", withoutEnlargement: true }).flatten({ background: "#f4f0e8" }).jpeg({ quality: 82 }).toBuffer();
   }
@@ -582,8 +566,7 @@ Looks: ${JSON.stringify(looks)}`;
   async function usedPairs(items, excludingJob = null, excludingOutfit = null, { fresh = false } = {}) {
     const pairs = new Set();
     const add = (outfit) => {
-      const ids = Array.isArray(outfit.garmentIds) ? outfit.garmentIds : [];
-      const key = pairKey(ids, items);
+      const key = pairKey(outfit.garmentIds, items);
       if (key.includes("|")) pairs.add(key);
     };
     for (const item of (await manifest()).outfits) if (item.status === "accepted") add(item);
@@ -597,7 +580,7 @@ Looks: ${JSON.stringify(looks)}`;
 
   async function configuration({ verifyImages = true } = {}) {
     const [items, refs] = await Promise.all([inventory({ verifyImages }), references()]);
-    const counts = Object.fromEntries(PARTS.map((part) => [part, [...items.values()].filter((item) => item.part === part).length]));
+    const counts = Object.fromEntries(OUTFIT_PARTS.map((part) => [part, [...items.values()].filter((item) => item.part === part).length]));
     const hasApiKey = Boolean(setting("OPENAI_API_KEY").trim());
     const hasModelReference = refs.length > 0;
     const combinations = outfitCombinations(items, await usedPairs(items));
@@ -616,32 +599,29 @@ Looks: ${JSON.stringify(looks)}`;
     timer.unref?.();
     let abortListener;
     try {
-      const work = (async () => {
-        await options.beforePaidCall?.(endpoint === "/responses" ? "text" : "image");
-        ensureActive();
+      await options.beforePaidCall?.(endpoint === "/responses" ? "text" : "image");
+      ensureActive();
+      controller.signal.throwIfAborted();
+      if (telemetry) {
+        await beforeTelemetry();
+        await telemetry.start({ model: models().image, baseUrl: setting("OPENAI_API_BASE_URL", "https://api.openai.com/v1"), prompt: init.body.get("prompt"), images: await Promise.all([...init.body.getAll("image[]"), ...init.body.getAll("markup")].map(async image => Buffer.from(await image.arrayBuffer()))), settings: { complexity: init.body.get("complexity"), moderation: init.body.get("moderation"), markup: init.body.has("markup") } });
         controller.signal.throwIfAborted();
-        if (telemetry) {
-          await beforeTelemetry();
-          await telemetry.start({ model: models().image, baseUrl: setting("OPENAI_API_BASE_URL", "https://api.openai.com/v1"), prompt: init.body.get("prompt"), images: await Promise.all([...init.body.getAll("image[]"), ...init.body.getAll("markup")].map(async image => Buffer.from(await image.arrayBuffer()))), settings: { complexity: init.body.get("complexity"), moderation: init.body.get("moderation"), markup: init.body.has("markup") } });
-          controller.signal.throwIfAborted();
-        }
-        return (options.outsideLease || (fn => fn()))(async () => {
-          const aborted = new Promise((resolve, reject) => {
-            abortListener = () => reject(new Error("Request aborted"));
-            controller.signal.addEventListener("abort", abortListener, { once: true });
-          });
-          const request = (async () => {
+      }
+      // Always await lease reacquisition before handling an abort or error.
+      // The provider signal bounds both fetch and body consumption.
+      const { response, result } = await (options.outsideLease || (fn => fn()))(async () => {
+        const aborted = new Promise((resolve, reject) => {
+          abortListener = () => reject(new Error("Request aborted"));
+          controller.signal.addEventListener("abort", abortListener, { once: true });
+        });
+        const request = (async () => {
           controller.signal.throwIfAborted();
           const response = await (options.fetch || fetch)(`${setting("OPENAI_API_BASE_URL", "https://api.openai.com/v1").replace(/\/+$/, "")}${endpoint}`, { ...init, headers: { ...init.headers, Authorization: `Bearer ${key}` }, signal: controller.signal });
           const result = await response.json().catch(() => ({}));
           return { response, result };
-          })();
-          return Promise.race([request, aborted]);
-        });
-      })();
-      // Always await lease reacquisition before handling an abort or error.
-      // The provider signal bounds both fetch and body consumption.
-      const { response, result } = await work;
+        })();
+        return Promise.race([request, aborted]);
+      });
       telemetry?.observe(response, result);
       ensureActive();
       if (!response.ok) {
@@ -855,7 +835,6 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
     if (!options.serverless) throw fail("External outfit tasks require serverless mode.", 409);
     if (task?.kind !== "outfit" || !UUID.test(task.jobId || "")) throw fail("Invalid outfit task.");
     const job = jobs.get(task.jobId) ?? await adoptJob(task.jobId);
-    if (!job) throw fail("Outfit job not found", 404);
     if (!UUID.test(task.taskId || "") || job.internal.cloudTaskId !== task.taskId) return false;
     if (!["planning", "generating"].includes(job.status)) return false;
     await runJob(job, true);
@@ -876,7 +855,6 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
     if (!options.serverless) throw fail("External outfit tasks require serverless mode.", 409);
     if (task?.kind !== "outfit" || !UUID.test(task.jobId || "")) throw fail("Invalid outfit task.");
     const job = jobs.get(task.jobId) ?? await adoptJob(task.jobId);
-    if (!job) throw fail("Outfit job not found", 404);
     if (!UUID.test(task.taskId || "") || job.internal.cloudTaskId !== task.taskId) return;
     const detail = shortText(message, "task failure message", 2000);
     const unfinished = !job.outfits.length ? ["planning", "generating"].includes(job.status) : job.outfits.some((outfit) => ["planned", "generating"].includes(outfit.status));
@@ -894,7 +872,6 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
   }
 
   async function drain() {
-    if (processing || disposed) return;
     processing = true;
     try {
       while (queue.length && !disposed) {
@@ -1050,7 +1027,7 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
     if (!Array.isArray(expected) || expected.length !== ids.length || new Set(expected.map(piece => piece?.id)).size !== ids.length
       || expected.some(piece => !piece || !ids.includes(piece.id) || typeof piece.revision !== "string")) throw fail("Refresh your wardrobe before saving.", 409);
     const id = `worn-${input.requestId.toLowerCase()}`;
-    const receipt = (outfit, created) => ({ outfit: { ...outfit, image: `${API}/images/${acceptedFilename(outfit.image)}` }, created });
+    const receipt = (outfit, created) => ({ outfit: savedOutfit(outfit), created });
     return exclusive(() => withLibraryLock(path.join(dataDir, "library.json"), async () => {
       const current = await manifest();
       const existing = current.outfits.find(outfit => outfit.id === id);
@@ -1095,7 +1072,7 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
       if (existing) {
         if (existing.status === "removed") throw fail("This variation was removed. Reopen the original outfit.", 409);
         if (existing.variationOf !== sourceId || existing.name !== name || JSON.stringify(existing.garmentIds) !== JSON.stringify(ids)) throw fail("This save request was already used for another variation. Reopen the original outfit.", 409);
-        return { ...existing, image: `${API}/images/${acceptedFilename(existing.image)}` };
+        return savedOutfit(existing);
       }
       const source = saved.outfits.find(outfit => outfit.id === sourceId && outfit.status === "accepted");
       if (!source) throw fail("Saved outfit not found", 404);
@@ -1236,7 +1213,6 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
       // Retain the established collection guard when serving job state or
       // discovering recoverable tasks, without hydrating unrelated history.
       saved ??= await manifest();
-      const refreshed = new Map();
       const warnings = [];
       const entries = await readdir(jobsDir, { withFileTypes: true }).catch((error) => { if (options.readOnly && error.code === "ENOENT") return []; throw error; });
       const names = entries.filter((entry) => entry.isDirectory() && UUID.test(entry.name)).map((entry) => entry.name);
@@ -1279,9 +1255,8 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
           return { warning: `${relative}: ${detail} The job was left out of recovery; inspect or restore the original file before restarting.` };
         }
       });
-      for (const { job, warning } of loaded) if (job) refreshed.set(job.id, job); else warnings.push(warning);
       jobs.clear();
-      for (const [id, job] of refreshed) jobs.set(id, job);
+      for (const { job, warning } of loaded) if (job) jobs.set(job.id, job); else warnings.push(warning);
       jobWarnings.splice(0, jobWarnings.length, ...warnings);
       if (options.serverless && !options.readOnly && !all) {
         const changed = !index || index.open.size !== open.size || [...index.open].some((id) => !open.has(id));
@@ -1325,15 +1300,10 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
       if ((options.readOnly || options.serverless) && url.pathname === `${API}/jobs` && req.method === "GET") await loadJobs(undefined, { all: true });
       if (url.pathname === API && req.method === "GET") {
         const current = await manifest();
-        const outfits = await withImageVersions(await acceptedOutfits(current), ["image"], (address) => {
-          const name = acceptedFilename(address);
-          return name ? path.join(imageDir, name) : null;
-        });
+        const imageFile = (address) => { const name = acceptedFilename(address); return name ? path.join(imageDir, name) : null; };
+        const outfits = await withImageVersions(current.outfits.filter((item) => item.status === "accepted").map(savedOutfit), ["image"], imageFile);
         const removed = current.outfits.filter(item => item.status === "removed").map(savedOutfit).sort((a, b) => (b.removedAt || "").localeCompare(a.removedAt || ""));
-        const removedOutfits = await withImageVersions(removed, ["image"], (address) => {
-          const name = acceptedFilename(address);
-          return name ? path.join(imageDir, name) : null;
-        });
+        const removedOutfits = await withImageVersions(removed, ["image"], imageFile);
         return sendListJson(req, res, { version: 1, outfits, removedOutfits, plans: current.outfitPlans || [], plansRevision: current.outfitPlansRevision || "initial", garmentWears: current.garmentWears || [] });
       }
       const wornLook = url.pathname.match(/^\/api\/outfits\/garment-wears\/([a-fA-F0-9-]{36})\/look$/);
@@ -1454,7 +1424,7 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
           // Merge into the latest manifest under the existing local queue or
           // hosted writer lease. Preserve images, job state and unknown fields.
           await atomicJson(path.join(dataDir, "outfits.json"), current);
-          return { ...outfit, image: `${API}/images/${acceptedFilename(outfit.image)}` };
+          return savedOutfit(outfit);
         });
         return sendJson(res, 200, saved);
       }
@@ -1499,11 +1469,7 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
         const filename = asset[1];
         if (!FILE.test(filename) || !(await manifest()).outfits.some((item) => ["accepted", "removed"].includes(item.status) && acceptedFilename(item.image) === filename)) throw fail("Image not found", 404);
         const file = await containedFile(imageDir, filename);
-        if (await sendDisplayImage(req, res, file, url)) return;
-        if (await sendOriginalImage(req, res, file)) return;
-        res.setHeader("Content-Type", "image/png");
-        res.setHeader("Cache-Control", "no-store");
-        return res.end(await readFile(file));
+        return await sendImage(req, res, file, url);
       }
       const match = url.pathname.match(/^\/api\/outfits\/jobs\/([^/]+)(?:\/(.*))?$/);
       if (!match || !UUID.test(match[1])) throw fail("Outfit job not found", 404);
@@ -1553,11 +1519,7 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
         const filename = candidate[1];
         if (!FILE.test(filename) || !job.outfits.some((item) => item.internal?.candidateFile === filename || item.internal?.previousImage === filename)) throw fail("Candidate image not found", 404);
         const file = await containedFile(path.join(jobsDir, job.id), filename);
-        if (await sendDisplayImage(req, res, file, url)) return;
-        if (await sendOriginalImage(req, res, file)) return;
-        res.setHeader("Content-Type", "image/png");
-        res.setHeader("Cache-Control", "no-store");
-        return res.end(await readFile(file));
+        return await sendImage(req, res, file, url);
       }
       if (req.method === "POST" && action === "retry") {
         await readBody(req);
@@ -1670,6 +1632,11 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
     }
   }
 
+  const attachServer = (server) => {
+    server.middlewares.use(handler);
+    server.httpServer?.once("close", () => { void dispose(); });
+  };
+
   return {
     name: "wardrobe-outfit-api",
     apply: "serve",
@@ -1703,10 +1670,8 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
         const saved = await manifest();
         // Establish the empty manifest before creating any job/image artifacts,
         // so later ENOENT is recognizable as loss rather than a new collection.
-        if (!options.readOnly) {
-          try { await stat(path.join(dataDir, "outfits.json")); }
-          catch (error) { if (error.code !== "ENOENT") throw error; await atomicJson(path.join(dataDir, "outfits.json"), saved); }
-        }
+        try { await stat(path.join(dataDir, "outfits.json")); }
+        catch (error) { if (error.code !== "ENOENT") throw error; await atomicJson(path.join(dataDir, "outfits.json"), saved); }
         await loadJobs(saved);
       } catch (error) {
         await releaseStore?.();
@@ -1715,14 +1680,8 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
         throw error;
       } finally { initialized(); }
     },
-    configureServer(server) {
-      server.middlewares.use(handler);
-      server.httpServer?.once("close", () => { void dispose(); });
-    },
-    configurePreviewServer(server) {
-      server.middlewares.use(handler);
-      server.httpServer?.once("close", () => { void dispose(); });
-    },
+    configureServer: attachServer,
+    configurePreviewServer: attachServer,
     closeBundle: dispose,
   };
 }
