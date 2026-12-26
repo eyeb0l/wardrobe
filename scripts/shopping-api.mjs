@@ -178,10 +178,13 @@ export function wardrobeShoppingApi(options = {}) {
     return result.sort((a, b) => (a.number || 0) - (b.number || 0));
   }
 
-  async function inventory() {
+  async function loadInventory() {
+    let raw;
+    try { raw = await readFile(path.join(dataDir, "library.json")); }
+    catch (error) { if (error.code === "ENOENT") return { available: new Map(), libraryHash: null }; throw fail("The wardrobe library could not be read. Restore library.json before continuing.", 503); }
     let records;
-    try { records = JSON.parse(await readFile(path.join(dataDir, "library.json"), "utf8")); }
-    catch (error) { if (error.code === "ENOENT") return new Map(); throw fail("The wardrobe library could not be read. Restore library.json before continuing.", 503); }
+    try { records = JSON.parse(Buffer.from(raw).toString("utf8")); }
+    catch { throw fail("The wardrobe library could not be read. Restore library.json before continuing.", 503); }
     if (!Array.isArray(records)) throw fail("The wardrobe library is invalid. Restore library.json before continuing.", 503);
     const result = new Map();
     const candidates = records.flatMap((record) => {
@@ -197,8 +200,9 @@ export function wardrobeShoppingApi(options = {}) {
       if (!existing) result.set(record.id, { id: record.id, file, candidates: [file] });
       else if (!existing.candidates.includes(file)) existing.candidates.push(file);
     }
-    return result;
+    return { available: result, libraryHash: overlapImageHash(raw) };
   }
+  const inventory = async () => (await loadInventory()).available;
 
   function visibleInventory(records, available) {
     if (!Array.isArray(records) || records.length > 500) throw fail("Send the current wardrobe with at most 500 items.");
@@ -330,8 +334,7 @@ export function wardrobeShoppingApi(options = {}) {
     if (expectedReferenceVersion !== undefined && await modelReferenceImageUrl(reference.id, reference.file, { requireVersion: true }) !== expectedReferenceVersion) {
       throw fail("Your reference photo changed. Refresh photos and try again.", 409);
     }
-    const libraryHash = visualOverlap ? overlapImageHash(await readFile(path.join(dataDir, "library.json"))) : null;
-    const available = await inventory();
+    const { available, libraryHash } = await loadInventory();
     ensureRequest(controller);
     if (!available.size) throw fail("Add wardrobe pieces before checking a garment.", 503);
     let items = visibleInventory(body.wardrobeItems, available);

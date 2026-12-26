@@ -138,3 +138,38 @@ test("hosted care label scans release the writer lease during the provider call"
   assert.equal(await outsideRequestLease(store, "/api/import/care-label/scan", async () => "read"), "read");
   assert.deepEqual(calls, ["function"]);
 });
+
+test("care label scan accepts a 2 MiB JPEG and rejects one byte over with 413 before charging", async (t) => {
+  const padJpeg = (jpeg, targetBytes) => {
+    let remaining = targetBytes - jpeg.length;
+    assert.ok(remaining >= 4);
+    const segments = [];
+    while (remaining > 0) {
+      const segBytes = remaining <= 65537 ? remaining : Math.min(65537, remaining - 4);
+      const len = segBytes - 2;
+      const seg = Buffer.alloc(segBytes);
+      seg[0] = 0xff; seg[1] = 0xfe;
+      seg.writeUInt16BE(len, 2);
+      segments.push(seg);
+      remaining -= segBytes;
+    }
+    return Buffer.concat([jpeg.subarray(0, 2), ...segments, jpeg.subarray(2)]);
+  };
+  const base = await sharp({ create: { width: 64, height: 64, channels: 3, background: "#f4f1ea" } }).jpeg().toBuffer();
+  const limit = 2 * 1024 * 1024;
+  const exact = padJpeg(base, limit);
+  const over = padJpeg(base, limit + 1);
+  assert.equal(exact.toString("base64").length, over.toString("base64").length);
+
+  const rejectedHarness = await scanHarness(t);
+  const rejected = await rejectedHarness.request({ imageDataUrl: `data:image/jpeg;base64,${over.toString("base64")}` });
+  assert.equal(rejected.status, 413);
+  assert.deepEqual(rejectedHarness.paid, []);
+  assert.equal(rejectedHarness.requests.length, 0);
+
+  const acceptedHarness = await scanHarness(t);
+  const accepted = await acceptedHarness.request({ imageDataUrl: `data:image/jpeg;base64,${exact.toString("base64")}` });
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(acceptedHarness.paid, ["text"]);
+  assert.equal(acceptedHarness.requests.length, 1);
+});

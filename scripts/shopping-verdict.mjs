@@ -10,8 +10,10 @@ const confidentChoice = answer => answer?.type === "choice" && answer.confidence
   && answer.probabilities?.find(row => row.value === answer.choice)?.probability >= .75 ? answer.choice : "unclear";
 const unavailable = () => ({ verdict: "unclear", state: "unavailable", evidence: "unavailable" });
 
+const MAX_ITEM_ID = 120;
+
 function comparisonEvidence(comparison, items) {
-  const allowed = new Set(items.map(item => item.id)), seen = new Set();
+  const allowed = new Set(items.map(item => (typeof item?.id === "string" && item.id.length <= MAX_ITEM_ID ? item.id : null)).filter(Boolean)), seen = new Set();
   const matches = [];
   for (const match of Array.isArray(comparison?.matches) ? comparison.matches : []) {
     if (!allowed.has(match?.itemId) || seen.has(match.itemId)) continue;
@@ -37,7 +39,7 @@ export async function decideShoppingVerdict({ candidate, referenceImage, sheets,
   let onAbort;
   try {
     if (!Array.isArray(items) || !items.length || items.length > 500 || !Array.isArray(sheets) || !sheets.length) return unavailable();
-    const metadata = items.map((item, index) => ({ label: `ITEM ${index + 1}`, id: text(item.id, 100),
+    const metadata = items.map((item, index) => ({ label: `ITEM ${index + 1}`, id: text(item.id, MAX_ITEM_ID),
       name: text(item.name, 120), part: text(item.part, 40), color: text(item.color, 20), secondaryColor: text(item.secondaryColor, 20),
       tags: (Array.isArray(item.tags) ? item.tags : []).slice(0, 12).map(tag => text(tag, 40)) }));
     const comparisons = comparisonEvidence(comparison, items);

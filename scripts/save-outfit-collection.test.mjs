@@ -16,8 +16,8 @@ const execFileAsync = promisify(execFile);
 // Each look gets its own top-and-bottom pair unless a test asks for a clash.
 const bottoms = { "old-look": "bottom-1", "new-look": "bottom-2" };
 const outfit = (id, garmentIds = ["top-1", bottoms[id] || "bottom-3"]) => ({ id, name: `Look ${id}`, occasion: ["casual"], garmentIds, reason: "Balanced colors", setting: "Stone courtyard", status: "accepted", image: `outfit-images/${id}.png`, modelReferenceId: "default" });
-const library = [["top-1", "upperbody"], ["top-2", "upperbody"], ["dress-1", "dresses"], ["bottom-1", "lowerbody"], ["bottom-2", "lowerbody"], ["bottom-3", "lowerbody"], ["jacket-1", "wholebody_up"], ["hidden-top", "upperbody", true]]
-  .map(([id, part, hidden]) => ({ id, name: id, part, image: `/api/import/library/${id}.png`, ...(hidden ? { hidden } : {}) }));
+const library = [["top-1", "upperbody"], ["top-2", "upperbody"], ["dress-1", "dresses"], ["bottom-1", "lowerbody"], ["bottom-2", "lowerbody"], ["bottom-3", "lowerbody"], ["jacket-1", "wholebody_up"], ["hidden-top", "upperbody", { hidden: true }], ["deleted-top", "upperbody", { deleted: true }]]
+  .map(([id, part, flags]) => ({ id, name: id, part, image: `/api/import/library/${id}.png`, ...(flags || {}) }));
 async function fixture(t, { existing = true } = {}) {
   const root = await fs.realpath(await mkdtemp(path.join(os.tmpdir(), "wardrobe-save-collection-")));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -247,4 +247,23 @@ test("staged root activity and plans are never imported over live collection sta
   const { readManifest } = await import("./outfit-storage.mjs");
   const reloaded = await readManifest(h.dataDir);
   assert.equal(reloaded.outfits.length, 2);
+});
+
+test("deleted garments without hidden flag are rejected across plan-only, required-piece, dry-run and save modes with no writes", async (t) => {
+  const h = await fixture(t);
+  const manifestBefore = await readFile(path.join(h.dataDir, "outfits.json"), "utf8");
+  const imagesBefore = await readdir(path.join(h.dataDir, "outfit-images"));
+
+  for (const unavailableId of ["hidden-top", "deleted-top"]) {
+    await h.staging([outfit("new-look", [unavailableId, "bottom-2"])]);
+    await assert.rejects(h.save({ planOnly: true }), /is hidden, deleted/);
+    await assert.rejects(h.save({ dryRun: true }), /is hidden, deleted/);
+    await assert.rejects(h.save(), /is hidden, deleted/);
+    await h.staging([outfit("new-look", ["top-2", "bottom-2"])]);
+    await assert.rejects(h.save({ requiredGarmentId: unavailableId, planOnly: true }), /is hidden, deleted/);
+    await assert.rejects(h.save({ requiredGarmentId: unavailableId, dryRun: true }), /is hidden, deleted/);
+    await assert.rejects(h.save({ requiredGarmentId: unavailableId }), /is hidden, deleted/);
+  }
+  assert.equal(await readFile(path.join(h.dataDir, "outfits.json"), "utf8"), manifestBefore);
+  assert.deepEqual(await readdir(path.join(h.dataDir, "outfit-images")), imagesBefore);
 });

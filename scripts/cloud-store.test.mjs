@@ -538,3 +538,61 @@ test('plans, outfit confirmation, direct wear and worn-look saves persist across
   assert.deepEqual(undone.outfits[0].wearHistory, result.outfits[0].wearHistory);
   assert.equal(JSON.parse(await h.store.readFile(`${CLOUD_ROOT}/outfits.json`, 'utf8')).custom, 'keep');
 });
+
+test("a pending Blob upload started under an old lease token cannot publish after withoutLease reacquires a new token", async (t) => {
+  const h = await harness(t);
+  const target = `${CLOUD_ROOT}/fenced.png`;
+  const oldBytes = Buffer.from([137, 80, 78, 71, 1, 2, 3, 4]);
+  const otherBytes = Buffer.from([137, 80, 78, 71, 9, 8, 7, 6]);
+  let putStarted, releasePut;
+  const started = new Promise((resolve) => { putStarted = resolve; });
+  const gate = new Promise((resolve) => { releasePut = resolve; });
+  const originalPut = h.blob.put;
+  let pausedOnce = false;
+  h.blob.put = async (...args) => {
+    const uploaded = await originalPut(...args);
+    if (!pausedOnce) {
+      pausedOnce = true;
+      putStarted();
+      await gate;
+    }
+    return uploaded;
+  };
+  await h.store.withLease(async () => {
+    const staleUpload = h.store.writeFile(target, oldBytes);
+    await started;
+    await h.store.withoutLease(async () => {
+      const other = h.other();
+      await other.withLease(() => other.writeFile(target, otherBytes));
+    }, async () => {});
+    releasePut();
+    await assert.rejects(staleUpload, { code: "ESTALE" });
+  });
+  assert.deepEqual(await h.store.readFile(target), otherBytes, "intervening owner's file is preserved");
+});
+
+test("withoutLease preserves falsy rejection reasons, undefined success and validator failures", async (t) => {
+  const h = await harness(t);
+  for (const reason of [null, false, 0, "", undefined]) {
+    await h.store.withLease(async () => {
+      let caught = Symbol("not-thrown");
+      try {
+        await h.store.withoutLease(() => Promise.reject(reason), async () => {});
+      } catch (error) {
+        caught = error;
+      }
+      assert.equal(Object.is(caught, reason), true, `expected exact rejection ${String(reason)}`);
+    });
+  }
+  await h.store.withLease(async () => {
+    const result = await h.store.withoutLease(async () => undefined, async () => {});
+    assert.equal(result, undefined);
+  });
+  await assert.rejects(h.store.withLease(async () => {
+    await assert.rejects(
+      h.store.withoutLease(async () => "ok", async () => { throw Object.assign(new Error("stale revision"), { status: 409 }); }),
+      { status: 409 },
+    );
+    await assert.rejects(h.store.writeFile(`${CLOUD_ROOT}/after-invalid.json`, "{}"), { code: "ESTALE" });
+  }), { code: "ESTALE" });
+});

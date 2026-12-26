@@ -195,3 +195,33 @@ test("stale evidence fencing applies after provider completion and cache hits", 
   await assert.rejects(h.run({ ensureActive: () => { throw new Error("Inventory changed"); } }), /Inventory changed/);
   assert.equal(h.requests.length, 1);
 });
+
+test("verdict metadata preserves full validated 120-char IDs so shared-prefix comparisons map 1-to-1", async t => {
+  const prefix = "a".repeat(100);
+  const firstId = `${prefix}-one`;
+  const secondId = `${prefix}-two`;
+  const h = await harness(t, {
+    items: [
+      { id: firstId, name: "First top", part: "upperbody", color: "navy", secondaryColor: "", tags: [] },
+      { id: secondId, name: "Second top", part: "upperbody", color: "cream", secondaryColor: "", tags: [] },
+    ],
+    comparison: {
+      state: "checked",
+      matches: [
+        { itemId: firstId, silhouette: "similar", colour: "different", styling: "different" },
+        { itemId: secondId, silhouette: "different", colour: "similar", styling: "different" },
+      ],
+    },
+  });
+  await h.run();
+  const prompt = h.requests[0].body.input[0].content[0].text;
+  const inventoryMatch = prompt.match(/Owned inventory: (\[.*?\])\nIndividual garment comparisons: (\{.*?\})\n/);
+  assert.ok(inventoryMatch, "prompt contains inventory and comparisons JSON");
+  const inventory = JSON.parse(inventoryMatch[1]);
+  const comparisons = JSON.parse(inventoryMatch[2]);
+  assert.deepEqual(inventory.map(item => [item.label, item.id]), [["ITEM 1", firstId], ["ITEM 2", secondId]]);
+  for (const match of comparisons.matches) {
+    const matchingLabels = inventory.filter(item => item.id === match.itemId).map(item => item.label);
+    assert.equal(matchingLabels.length, 1, `comparison ${match.itemId} must map to exactly one ITEM label`);
+  }
+});

@@ -191,6 +191,76 @@ test('private original responses revalidate without Blob reads and never return 
   await h.store.withLease(()=>h.store.rm(h.file));await assert.rejects(request(next.headers.ETag),{code:'ENOENT'});
 });
 
+test('original WebP and JPEG library images advertise their format in hosted and local delivery while job assets stay PNG', async (t) => {
+  const { sendOriginalImage } = await import('./display-image.mjs');
+  const { wardrobeImportApi } = await import('./import-job-api.mjs');
+  const { Readable } = await import('node:stream');
+  const fs = await import('node:fs/promises');
+  const path = await import('node:path');
+  const os = await import('node:os');
+
+  const h = await fixture(t);
+  const webpBytes = await sharp({ create: { width: 80, height: 80, channels: 4, background: '#336699' } }).webp().toBuffer();
+  const jpegBytes = await sharp({ create: { width: 80, height: 80, channels: 3, background: '#996633' } }).jpeg().toBuffer();
+  const cases = [
+    { name: 'item.webp', bytes: webpBytes, contentType: 'image/webp' },
+    { name: 'item.jpg', bytes: jpegBytes, contentType: 'image/jpeg' },
+    { name: 'item.JPEG', bytes: jpegBytes, contentType: 'image/jpeg' },
+  ];
+  await h.store.withLease(async () => {
+    await h.store.mkdir(`${CLOUD_ROOT}/imported`, { recursive: true });
+    for (const item of cases) await h.store.writeFile(`${CLOUD_ROOT}/imported/${item.name}`, item.bytes);
+  });
+  for (const item of cases) {
+    const file = `${CLOUD_ROOT}/imported/${item.name}`;
+    const callHosted = async (condition) => {
+      const headers = {}; let bytes;
+      const res = { statusCode: 200, setHeader(k, v) { headers[k] = v; }, end(value) { bytes = value; } };
+      await withStorage(h.store, () => sendOriginalImage({ headers: { 'if-none-match': condition } }, res, file));
+      return { status: res.statusCode, headers, bytes };
+    };
+    const first = await callHosted();
+    assert.equal(first.status, 200);
+    assert.equal(first.headers['Content-Type'], item.contentType);
+    assert.deepEqual(first.bytes, item.bytes);
+    const readsBefore = h.gets.length;
+    const revalidated = await callHosted(first.headers.ETag);
+    assert.equal(revalidated.status, 304);
+    assert.equal(revalidated.headers['Content-Type'], item.contentType);
+    assert.equal(revalidated.bytes, undefined);
+    assert.equal(h.gets.length, readsBefore);
+  }
+
+  // Local library delivery also advertises the matching image content type, while job assets stay PNG.
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'wardrobe-local-orig-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const jobId = randomUUID();
+  await fs.mkdir(path.join(root, 'data', 'imported'), { recursive: true });
+  await fs.mkdir(path.join(root, 'data', 'jobs', jobId), { recursive: true });
+  for (const item of cases) await fs.writeFile(path.join(root, 'data', 'imported', item.name), item.bytes);
+  await fs.writeFile(path.join(root, 'data', 'jobs', jobId, 'original.webp'), webpBytes);
+  const plugin = wardrobeImportApi({ env: { WARDROBE_DATA_DIR: path.join(root, 'data') } });
+  await plugin.configResolved({ root });
+  let middleware;
+  plugin.configureServer({ middlewares: { use(fn) { middleware = fn; } } });
+  const callLocal = async (reqUrl) => {
+    const headers = {}; let bytes;
+    const req = Object.assign(Readable.from([]), { method: 'GET', url: reqUrl, headers: { host: 'localhost:5173' } });
+    const res = { statusCode: 200, setHeader(k, v) { headers[k] = v; }, end(value) { bytes = value; } };
+    await middleware(req, res, () => assert.fail('Unexpected fallthrough'));
+    return { status: res.statusCode, headers, bytes };
+  };
+  for (const item of cases) {
+    const result = await callLocal(`/api/import/library/${item.name}`);
+    assert.equal(result.status, 200);
+    assert.equal(result.headers['Content-Type'], item.contentType);
+    assert.deepEqual(result.bytes, item.bytes);
+  }
+  const jobAsset = await callLocal(`/api/import/assets/${jobId}/original.webp`);
+  assert.equal(jobAsset.status, 200);
+  assert.equal(jobAsset.headers['Content-Type'], 'image/png', 'job assets retain the PNG-only policy');
+});
+
 const deliver = async (store, file, query, condition) => {
   const headers = {}; let bytes;
   const res = { statusCode: 200, setHeader(k, v) { headers[k] = v; }, end(value) { bytes = value; } };

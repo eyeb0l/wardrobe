@@ -204,3 +204,36 @@ test('a stale direct garment-wear removal after look restoration is rejected and
   const afterRestart = (await h.request('GET', API)).outfits.find(item => item.id === 'original-1');
   assert.equal(afterRestart.wearHistory.some(entry => entry.id === wearId), true);
 });
+
+test('removing and restoring a look preserves nested unknown wear-event metadata in both directions', async t => {
+  const h = await harness(t, { env: { OPENAI_API_KEY: '' } });
+  const file = path.join(h.dataDir, 'outfits.json');
+  const wearId = randomUUID();
+  const extraDetail = { mood: 'sunny', notes: ['outdoor', 'layered'] };
+  const manifest = JSON.parse(await readFile(file, 'utf8'));
+  manifest.outfits[0].wearHistory = [{
+    id: wearId, date: '2026-01-08', garmentIds: ['top-1', 'bottom-1'],
+    createdAt: '2026-01-08T09:00:00.000Z', extraDetail,
+  }];
+  await writeFile(file, JSON.stringify(manifest));
+
+  const removed = await h.request('POST', `${API}/original-1/remove`, {});
+  const movedEvent = removed.garmentWears.find(entry => entry.id === wearId);
+  assert.deepEqual(movedEvent.extraDetail, extraDetail);
+
+  // Add another unknown field while the wear lives in garmentWears during removal.
+  const addedDuringRemoval = { source: 'companion-app', score: 5 };
+  const during = JSON.parse(await readFile(file, 'utf8'));
+  during.garmentWears.find(entry => entry.id === wearId).addedDuringRemoval = addedDuringRemoval;
+  await writeFile(file, JSON.stringify(during));
+
+  const restored = await h.request('POST', `${API}/original-1/restore`, {});
+  const restoredEvent = restored.outfit.wearHistory.find(entry => entry.id === wearId);
+  assert.deepEqual(restoredEvent.extraDetail, extraDetail);
+  assert.deepEqual(restoredEvent.addedDuringRemoval, addedDuringRemoval);
+
+  const saved = JSON.parse(await readFile(file, 'utf8'));
+  assert.doesNotThrow(() => validateManifest(saved));
+  assert.deepEqual(saved.outfits[0].wearHistory[0].extraDetail, extraDetail);
+  assert.deepEqual(saved.outfits[0].wearHistory[0].addedDuringRemoval, addedDuringRemoval);
+});

@@ -131,13 +131,25 @@ export async function sendDisplayImage(req, res, file, url) {
   return true;
 }
 
+const ORIGINAL_IMAGE_TYPES = new Map([
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.webp', 'image/webp'],
+]);
+
+export function originalImageContentType(file) {
+  const match = typeof file === 'string' && file.match(/\.[^./\\]+$/);
+  return (match && ORIGINAL_IMAGE_TYPES.get(match[0].toLowerCase())) || 'image/png';
+}
+
 // Preserve the original bytes while letting a signed-in browser revalidate them
 // without fetching Blob content. Local routes retain their existing behavior.
-export async function sendOriginalImage(req, res, file) {
+export async function sendOriginalImage(req, res, file, contentType = originalImageContentType(file)) {
   const store = currentStorage();
   if (!store?.originalImage) return false;
   const result = await store.originalImage(file, req.headers['if-none-match']);
-  res.setHeader('Content-Type', 'image/png');
+  res.setHeader('Content-Type', contentType);
   res.setHeader('Cache-Control', 'private, no-cache');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('ETag', result.etag);

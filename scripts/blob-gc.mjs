@@ -57,7 +57,7 @@ export const GC_SCHEMA_SQL = [
     END IF;
     IF action = 'observe' THEN
       INSERT INTO wardrobe_blob_gc (blob_url, size) VALUES (target, bytes) ON CONFLICT DO NOTHING;
-      RETURN false;
+      RETURN true;
     ELSIF action = 'claim' THEN
       UPDATE wardrobe_blob_gc SET state = 'deleting' WHERE blob_url = target
         AND (state = 'deleting' OR (state = 'pending' AND first_unreferenced_at <= clock_timestamp() - interval '7 days'))
@@ -118,7 +118,12 @@ export async function collectBlobs({ store, db, blob, ownerToken, dryRun = false
         AND NOT EXISTS (SELECT 1 FROM wardrobe_image_variants v JOIN wardrobe_files f ON f.blob_url = v.source_blob_url WHERE v.blob_url = x.url)`, [JSON.stringify(objects)]);
       result.unreferenced += orphaned.length;
     } else {
-      await db.query(`SELECT wardrobe_gc_candidate($1::uuid, x.url, x.size, 'observe') FROM jsonb_to_recordset($2::jsonb) AS x(url text, size bigint)`, [ownerToken(), JSON.stringify(objects)]);
+      const observed = await db.query(
+        `SELECT wardrobe_gc_candidate($1::uuid, x.url, x.size, 'observe') AS unreferenced
+         FROM jsonb_to_recordset($2::jsonb) AS x(url text, size bigint)`,
+        [ownerToken(), JSON.stringify(objects)],
+      );
+      result.unreferenced += observed.filter(row => row.unreferenced).length;
     }
     cursor = listed.hasMore ? listed.cursor : undefined;
     if (!dryRun) await store.writeFile(statePath, JSON.stringify({ cursor: cursor || null, lastStartedAt: new Date(started).toISOString() }));

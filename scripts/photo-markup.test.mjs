@@ -38,6 +38,39 @@ test("invalid marks are rejected before any paid request", async () => {
   ]) await assert.rejects(prepareMarkup(input, base), error => error.status >= 400 && message.test(error.message));
 });
 
+test("markup size limit enforces exact 2 MiB decoded bytes, rejecting one byte over with 413", async () => {
+  const crc32 = (buffer) => {
+    let crc = 0xffffffff;
+    for (const byte of buffer) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  };
+  const padPng = (png, targetBytes) => {
+    const dataLength = targetBytes - png.length - 12;
+    const typeAndData = Buffer.alloc(4 + dataLength);
+    typeAndData.write("waRd", 0, "ascii");
+    const chunk = Buffer.alloc(12 + dataLength);
+    chunk.writeUInt32BE(dataLength, 0);
+    typeAndData.copy(chunk, 4);
+    chunk.writeUInt32BE(crc32(typeAndData), 4 + typeAndData.length);
+    return Buffer.concat([png.subarray(0, png.length - 12), chunk, png.subarray(png.length - 12)]);
+  };
+  const base = await photo();
+  const baseMarkup = await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">${circle}</svg>`)).png().toBuffer();
+  const limit = 2 * 1024 * 1024;
+  const exact = padPng(baseMarkup, limit);
+  const over = padPng(baseMarkup, limit + 1);
+  assert.equal(exact.toString("base64").length, over.toString("base64").length);
+  const accepted = await prepareMarkup(`data:image/png;base64,${exact.toString("base64")}`, base);
+  assert.equal((await sharp(accepted).metadata()).format, "png");
+  await assert.rejects(
+    prepareMarkup(`data:image/png;base64,${over.toString("base64")}`, base),
+    error => error.status === 413 && /2 MB/.test(error.message),
+  );
+});
+
 test("complexity is sent only to 2.6 models and marked edits default to low", () => {
   const sunburst = "gpt-image-2.6-sunburst";
   assert.equal(imageComplexity(settings({}), "garment", sunburst), null, "the model default applies unless configured");

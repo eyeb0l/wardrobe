@@ -138,7 +138,7 @@ export function buildOutfitMarkupPrompt(items, correction) {
   ] });
 }
 
-export function buildOutfitPrompt(outfit, items, correction = "", previousImage = false) {
+export function buildOutfitPrompt(outfit, items, correction = "", previousImage = false, { retry = true } = {}) {
   const outer = items.find((item) => item.part === "wholebody_up");
   const shoes = items.some((item) => item.part === "shoes");
   const referenceLines = items.map((item, index) => `Image ${index + 2}: exact ${PART_NAMES[item.part]} garment reference (${item.name}).`);
@@ -146,6 +146,13 @@ export function buildOutfitPrompt(outfit, items, correction = "", previousImage 
   const layered = !outer ? "" : construction === "full-front-opening"
     ? "Layer the exact inner top and outer layer naturally so both remain visibly identifiable. The inspected outer reference has a real full front closure; it may be naturally open or partly open using only that actual closure. Preserve its precise real fastenings. Never invent a zipper, buttons, placket or opening. Keep its true length even when it overlaps the waistband."
     : "Layer the exact inner top and outer layer naturally so both remain visibly identifiable. Keep the outer garment closed exactly as designed; do not infer or invent a front opening. Reveal the inner top only at its real collar or neckline, sleeve or cuff edge, or a natural 2–4 cm untucked hem below the outer layer. Never add, split, unzip, unbutton, or simulate a closure. Keep the outer garment at its true length even when it overlaps the waistband.";
+  const note = typeof correction === "string" ? correction.trim() : "";
+  const guidance = !note ? ""
+    : previousImage
+      ? `\nCorrective direction for this attempt: ${note}\nPreserve successful identity, garment details and framing from the previous attempt while correcting the named problem. The exact reference garments, actual closures and identity constraints above still apply.`
+      : retry
+        ? `\nCorrective direction for this attempt: ${note}\nApply this correction while honoring the exact reference garments, actual closures and identity constraints above.`
+        : `\nStyling direction: ${note}\nApply this styling direction while honoring the exact reference garments, actual closures and identity constraints above.`;
   return `Use case: identity-preserve
 Asset type: square outfit gallery photograph
 
@@ -167,7 +174,7 @@ ${layered}
 ${outer && outfit.internal?.outerLayerNote ? `Observed outer construction: ${outfit.internal.outerLayerNote}` : ""}
 
 Avoid: Completely hidden selected garments, invented zippers, buttons, openings or plackets, unnatural layering, extra layers beyond the permitted styling basics, unselected hats, bags, scarves or jewelry, visible unreferenced undershirts, crossed arms, hands blocking clothing, garment redesign, changed logos or text, cropped feet, extra people, text overlays, watermarks, studio cutout appearance, or synthetic AI polish.
-${correction ? `\nCorrective direction for this attempt: ${correction}\nPreserve successful identity, garment details and framing from the previous attempt while correcting the named problem. The exact reference garments, actual closures and identity constraints above still apply.` : ""}`;
+${guidance}`;
 }
 
 export function wardrobeOutfitApi(options = {}) {
@@ -746,7 +753,9 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
     }
     const previous = marked ? null : outfit.internal.previousImage;
     if (previous) inputs.push({ file: await containedFile(path.join(jobsDir, job.id), previous), name: "previous-attempt.png" });
-    const prompt = marked ? buildOutfitMarkupPrompt(items, outfit.prompt) : buildOutfitPrompt(outfit, items, outfit.prompt || "", Boolean(previous));
+    const prompt = marked
+      ? buildOutfitMarkupPrompt(items, outfit.prompt)
+      : buildOutfitPrompt(outfit, items, outfit.prompt || "", Boolean(previous), { retry: outfit.internal.promptKind !== "direction" });
     const form = new FormData();
     form.set("model", models().image);
     form.set("prompt", prompt);
@@ -1122,7 +1131,7 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
         const wears = current.garmentWears || [];
         const known = new Set([...wears.map(event => event.id), ...(current.removedGarmentWearIds || [])]);
         const moved = (outfit.wearHistory || []).filter(event => !known.has(event.id))
-          .map(({ id, date, garmentIds, createdAt }) => ({ id, date, garmentIds: [...garmentIds], createdAt }));
+          .map(event => ({ ...structuredClone(event), garmentIds: [...event.garmentIds] }));
         if (moved.length) current.garmentWears = [...wears, ...moved];
         delete outfit.wearHistory;
         if (moved.length) outfit.movedWearIds = moved.map(event => event.id);
@@ -1150,7 +1159,7 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
         const returning = (current.garmentWears || []).filter(event => moved.has(event.id));
         if (returning.length) {
           current.garmentWears = current.garmentWears.filter(event => !moved.has(event.id));
-          outfit.wearHistory = returning.map(({ id, date, garmentIds, createdAt }) => ({ id, date, garmentIds: [...garmentIds], createdAt }));
+          outfit.wearHistory = returning.map(event => ({ ...structuredClone(event), garmentIds: [...event.garmentIds] }));
         }
         delete outfit.movedWearIds;
         delete outfit.removedAt;
@@ -1183,12 +1192,13 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
     if (typeof input.requestId !== "string" || !UUID.test(input.requestId)) throw fail("A valid photo request is required.");
     const requestId = input.requestId.toLowerCase();
     const direction = input.direction === undefined ? "" : shortText(input.direction, "styling direction", 2000, false);
+    const modelReferenceId = input.modelReferenceId || "default";
     let created = false;
     const job = await exclusive(async () => {
       const previous = jobs.get(requestId) || await readJson(path.join(jobsDir, requestId, "job.json"), null);
       if (previous) {
         validateJob(previous, requestId);
-        if (previous.targetOutfitId !== outfitId || previous.modelReferenceId !== input.modelReferenceId || previous.direction !== direction) throw fail("This photo request was already used. Open the existing generation.", 409);
+        if (previous.targetOutfitId !== outfitId || previous.modelReferenceId !== modelReferenceId || previous.direction !== direction) throw fail("This photo request was already used. Open the existing generation.", 409);
         jobs.set(previous.id, previous);
         return previous;
       }
@@ -1197,10 +1207,10 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
       if ([...jobs.values()].some(job => job.targetOutfitId === target.id && isOpen(job))) throw fail("This variation already has a photo to generate or review. Open its progress below.", 409);
       if ([...jobs.values()].filter(job => ["planning", "generating"].includes(job.status)).length >= 8) throw fail("Several collections are already queued. Wait for one to finish.", 429);
       const items = validateSelection(target.garmentIds, await inventory({ verifyImageIds: new Set(target.garmentIds) }));
-      const reference = await readyReference(input.modelReferenceId);
+      const reference = await readyReference(modelReferenceId);
       const id = requestId;
       const candidate = { id: `photo-${id}`, name: target.name, occasion: [...target.occasion], garmentIds: [...target.garmentIds], reason: target.reason || "", setting: target.setting || "a warm natural outdoor setting", status: "planned", image: null, attempts: 0, error: null, prompt: direction,
-        internal: { outerLayerConstruction: items.some(item => item.part === "wholebody_up") ? "closed-uncertain" : "none", outerLayerNote: "", history: [] } };
+        internal: { outerLayerConstruction: items.some(item => item.part === "wholebody_up") ? "closed-uncertain" : "none", outerLayerNote: "", promptKind: "direction", history: [] } };
       const job = { version: 1, id, count: 1, direction, modelReferenceId: reference.id, targetOutfitId: target.id, targetImage: target.image,
         status: "generating", createdAt: now(), updatedAt: now(), error: null, outfits: [candidate], internal: options.serverless ? { cloudTaskId: randomUUID() } : {} };
       await indexJob(id, true, true);
@@ -1628,7 +1638,10 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
             validateSelection(outfit.garmentIds, items);
             if (next.targetOutfitId) await variationPhotoTarget(next, outfit);
             else if ((await usedPairs(items, null, outfit.id, { fresh: options.serverless })).has(pairKey(outfit.garmentIds, items))) throw fail("This top-and-bottom combination is already saved or being generated.", 409);
-            outfit.prompt = input.prompt === undefined ? outfit.prompt : shortText(input.prompt, "correction (maximum 2000 characters)", 2000, false);
+            if (input.prompt !== undefined) {
+              outfit.prompt = shortText(input.prompt, "correction (maximum 2000 characters)", 2000, false);
+              outfit.internal.promptKind = "correction";
+            }
             outfit.internal.previousImage = await previousCandidate(next, outfit);
             // An explicit retry replaces earlier marks; a collection retry keeps them.
             delete outfit.internal.markup;

@@ -796,3 +796,103 @@ test('expired cleanup resumes for free while an expired paid step is never repla
   assert.deepEqual(await executeCloudTask(task.id,0,options),{more:false});
   assert.deepEqual(await executeCloudTask(task.id,0,options),{more:false});assert.equal(cleanups,1);
 });
+
+test("hosted library shortcut returns 404 for missing originals and variants, 400 for malformed options and 503 for store failures", async (t) => {
+  const { createHandler } = await import("../server/handler.mjs");
+  const h = await harness(t);
+  const image = await sharp({ create: { width: 64, height: 64, channels: 4, background: "#336699" } }).png().toBuffer();
+  await h.write(async () => {
+    await mkdir(`${CLOUD_ROOT}/imported`, { recursive: true });
+    await writeFile(`${CLOUD_ROOT}/imported/item.png`, image);
+  });
+  const handler = createHandler({ store: h.store, enabled: () => true, recover: async () => {}, schedule: () => {} });
+  const call = async (url, targetHandler = handler) => {
+    const req = Object.assign(Readable.from([]), { method: "GET", url, headers: { host: "wardrobe.example" } });
+    const headers = {};
+    let body;
+    const res = {
+      statusCode: 200, writableEnded: false,
+      once() {}, off() {},
+      setHeader(k, v) { headers[k] = v; },
+      removeHeader(k) { delete headers[k]; },
+      end(value) { this.writableEnded = true; body = value; },
+    };
+    await targetHandler(req, res);
+    return { status: res.statusCode, headers, body };
+  };
+
+  assert.equal((await call("/api/import/library/item.png")).status, 200);
+  await h.write(() => h.store.rm(`${CLOUD_ROOT}/imported/item.png`));
+
+  for (const url of ["/api/import/library/item.png", "/api/import/library/item.png?format=webp&w=320", "/api/import/library/missing.png"]) {
+    const res = await call(url);
+    assert.equal(res.status, 404, url);
+    assert.deepEqual(JSON.parse(res.body), { error: "Not found" });
+  }
+  const malformed = await call("/api/import/library/missing.png?format=webp&w=9999");
+  assert.equal(malformed.status, 400);
+
+  const brokenStore = { ...h.store, originalImage: async () => { throw new Error("database down"); }, displayImage: async () => { throw new Error("database down"); } };
+  const brokenHandler = createHandler({ store: brokenStore, enabled: () => true, recover: async () => {}, schedule: () => {} });
+  const outage = await call("/api/import/library/missing.png", brokenHandler);
+  assert.equal(outage.status, 503);
+  assert.match(JSON.parse(outage.body).error, /temporarily unavailable/);
+});
+
+test("outbox recovery runs only for exact job list paths and 404 suffix paths neither trigger nor throttle it", async (t) => {
+  const { createHandler } = await import("../server/handler.mjs");
+  const h = await harness(t);
+  await h.write(async () => {
+    for (const directory of ["jobs", "imported", "outfit-jobs", "outfit-images"]) await mkdir(`${CLOUD_ROOT}/${directory}`);
+    await writeFile(`${CLOUD_ROOT}/library.json`, "[]");
+    await writeFile(`${CLOUD_ROOT}/outfits.json`, JSON.stringify({ version: 1, outfits: [] }));
+  });
+  let clock = 100_000;
+  let recoveries = 0;
+  const scheduled = [];
+  const handler = createHandler({
+    store: h.store,
+    enabled: () => true,
+    now: () => clock,
+    recover: async () => { recoveries += 1; },
+    schedule: (promise) => { scheduled.push(promise); },
+  });
+  const call = async (url) => {
+    const req = Object.assign(Readable.from([]), { method: "GET", url, headers: { host: "wardrobe.example" } });
+    let body;
+    const res = {
+      statusCode: 200, writableEnded: false,
+      once() {}, off() {},
+      setHeader() {}, removeHeader() {},
+      end(value) { this.writableEnded = true; body = value; },
+    };
+    await handler(req, res);
+    return { status: res.statusCode, body: JSON.parse(body) };
+  };
+
+  for (const invalid of ["/api/outfits/discovery/jobs", "/api/shopping/jobs"]) {
+    const res = await call(invalid);
+    assert.equal(res.status, 404, invalid);
+  }
+  await Promise.all(scheduled);
+  assert.equal(recoveries, 0, "unrelated 404 /jobs routes must never trigger recovery");
+
+  // Progress polls (?ids=) also skip recovery without advancing throttle.
+  await call("/api/import/jobs?ids=00000000-0000-4000-8000-000000000001");
+  await Promise.all(scheduled);
+  assert.equal(recoveries, 0);
+
+  // Immediately following valid list read triggers recovery once (not throttled by earlier 404s).
+  assert.equal((await call("/api/import/jobs")).status, 200);
+  await Promise.all(scheduled);
+  assert.equal(recoveries, 1);
+
+  // A second valid list read within 30s is throttled; after 30s it runs again.
+  assert.equal((await call("/api/outfits/jobs")).status, 200);
+  await Promise.all(scheduled);
+  assert.equal(recoveries, 1);
+  clock += 31_000;
+  assert.equal((await call("/api/outfits/jobs")).status, 200);
+  await Promise.all(scheduled);
+  assert.equal(recoveries, 2);
+});

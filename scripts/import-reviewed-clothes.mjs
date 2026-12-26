@@ -4,6 +4,7 @@ import * as local from 'node:fs/promises';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import sharp from 'sharp';
 import { acquireOutfitStoreLock } from './outfit-store-lock.mjs';
 import { atomicJson, publishImage } from './outfit-storage.mjs';
@@ -140,9 +141,15 @@ export async function importReviewedClothes({ items, modeled, manifest, selected
     await publishImage(file, bytes);
   };
   const save = () => withStorage(store, async () => {
+    let rawLibrary = null;
     let records;
-    try { records = JSON.parse(await store.readFile(library, 'utf8')); }
-    catch (error) { if (error.code === 'ENOENT' && target === 'local') records = []; else throw error; }
+    try {
+      rawLibrary = await store.readFile(library, 'utf8');
+      records = JSON.parse(rawLibrary);
+    } catch (error) {
+      if (error.code === 'ENOENT' && target === 'local') records = [];
+      else throw error;
+    }
     if (!Array.isArray(records)) throw new Error('The saved library must be an array; preserve and repair it before importing.');
     const next = [...records];
     // Re-read the latest library under the target's writer lock. Never publish
@@ -172,7 +179,9 @@ export async function importReviewedClothes({ items, modeled, manifest, selected
         await publish(path.join(imported, item.assetName), item.bytes);
         if (item.modeledBytes) await publish(path.join(imported, item.modeledAssetName), item.modeledBytes);
       }
-      await atomicJson(library, next);
+      if (rawLibrary === null || !isDeepStrictEqual(records, next)) {
+        await atomicJson(library, next);
+      }
     }
     return { target, dryRun, imported: prepared.length, total: next.length, library,
       items: prepared.map(({ id, name, part, assetName, modeledAssetName }) => ({ id, name, part, assetName, modeledAssetName })) };

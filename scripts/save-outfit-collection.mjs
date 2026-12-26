@@ -20,7 +20,7 @@ function checkOutfit(outfit, inventory, requiredGarmentId) {
   if (!STAGED_OUTFIT_ID.test(outfit.id) || outfit.id.length > 120) throw new Error(`Outfit ID ${outfit.id} must be lowercase words joined by single hyphens (at most 120 characters).`);
   if (outfit.image !== `outfit-images/${outfit.id}.png`) throw new Error(`Staged outfit ${outfit.id} must use the image path outfit-images/${outfit.id}.png.`);
   if (typeof outfit.modelReferenceId !== "string" || !REFERENCE_ID.test(outfit.modelReferenceId)) throw new Error(`Outfit ${outfit.id} needs the modelReferenceId of the selected reference ("default" or "model-reference-N").`);
-  if (outfit.garmentIds.some((id) => !inventory.has(id))) throw new Error(`Outfit ${outfit.id} refers to a garment that is hidden, cannot be used in outfits (such as a dress) or is no longer in the live wardrobe. Refresh the snapshot before saving.`);
+  if (outfit.garmentIds.some((id) => !inventory.has(id))) throw new Error(`Outfit ${outfit.id} refers to a garment that is hidden, deleted, cannot be used in outfits (such as a dress) or is no longer in the live wardrobe. Refresh the snapshot before saving.`);
   try { validateSelection(outfit.garmentIds, inventory); }
   catch (error) { throw new Error(`Outfit ${outfit.id}: ${error.message}`); }
   if (requiredGarmentId && !outfit.garmentIds.includes(requiredGarmentId)) throw new Error(`Outfit ${outfit.id} must include the required garment ${requiredGarmentId}.`);
@@ -48,8 +48,8 @@ export async function saveOutfitCollection({ dataDir, stagedManifestPath, store,
     try { library = JSON.parse(await storage.readFile(path.join(directory, "library.json"), "utf8")); }
     catch (error) { if (error.code === "ENOENT") throw new Error("This store has no wardrobe library.json; outfits need imported garments."); throw error; }
     // Like the app's planner, outfits use only the five outfit parts: dresses are not offered.
-    const inventory = new Map(library.filter((item) => !item.hidden && OUTFIT_PARTS.includes(item.part)).map((item) => [item.id, item]));
-    if (requiredGarmentId && !inventory.has(requiredGarmentId)) throw new Error(`The required garment ${requiredGarmentId} is hidden, cannot be used in outfits or is not in the live wardrobe.`);
+    const inventory = new Map(library.filter((item) => !item.hidden && !item.deleted && OUTFIT_PARTS.includes(item.part)).map((item) => [item.id, item]));
+    if (requiredGarmentId && !inventory.has(requiredGarmentId)) throw new Error(`The required garment ${requiredGarmentId} is hidden, deleted, cannot be used in outfits or is not in the live wardrobe.`);
     // A new look needs a top-and-bottom pair no accepted look or earlier staged look uses.
     const taken = savedPairs(manifest.outfits, inventory);
     for (const outfit of staged.outfits) {

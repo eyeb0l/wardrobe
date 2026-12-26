@@ -273,6 +273,68 @@ test("pullover layering never offers invented openings", () => {
   assert.ok(!prompt.includes("may be naturally open"));
 });
 
+test("omitting the default reference replays variation photo requests cleanly and conflicts on a changed reference", async (t) => {
+  const { randomUUID } = await import("node:crypto");
+  const h = await harness(t);
+  const source = h.originals[0];
+  const variation = await h.request("POST", `${API}/original-1/variations`, {
+    requestId: randomUUID(), name: "Replay variation",
+    expectedGarmentIds: source.garmentIds, expectedImage: source.image,
+    replacedGarmentId: "top-1", replacementGarmentId: "top-2",
+  });
+  const requestId = randomUUID();
+  const created = await h.request("POST", `${API}/${variation.id}/photo`, { requestId }, 202);
+  assert.equal(created.modelReferenceId, "default");
+  const review = await h.settled(created.id);
+  assert.equal(review.status, "review");
+
+  // Replaying with omitted modelReferenceId or explicit "default" succeeds idempotently.
+  const replayedOmitted = await h.request("POST", `${API}/${variation.id}/photo`, { requestId }, 202);
+  assert.equal(replayedOmitted.id, created.id);
+  assert.equal(replayedOmitted.modelReferenceId, "default");
+  const replayedExplicit = await h.request("POST", `${API}/${variation.id}/photo`, { requestId, modelReferenceId: "default" }, 202);
+  assert.equal(replayedExplicit.id, created.id);
+  // Changing the reference with the same requestId still conflicts.
+  await h.request("POST", `${API}/${variation.id}/photo`, { requestId, modelReferenceId: "model-reference-2" }, 409);
+  assert.equal(h.requests.length, 1);
+});
+
+test("first variation photo direction avoids nonexistent prior attempts, and retries reference prior image only when attached", async (t) => {
+  const { randomUUID } = await import("node:crypto");
+  const h = await harness(t);
+  const source = h.originals[0];
+  const variation = await h.request("POST", `${API}/original-1/variations`, {
+    requestId: randomUUID(), name: "Directed variation",
+    expectedGarmentIds: source.garmentIds, expectedImage: source.image,
+    replacedGarmentId: "top-1", replacementGarmentId: "top-2",
+  });
+  const created = await h.request("POST", `${API}/${variation.id}/photo`, { requestId: randomUUID(), direction: "Warm and casual" }, 202);
+  let review = await h.settled(created.id);
+  assert.equal(review.status, "review");
+  const firstPrompt = h.requests[0].form.get("prompt");
+  assert.match(firstPrompt, /Styling direction: Warm and casual/);
+  assert.doesNotMatch(firstPrompt, /Corrective direction for this attempt/);
+  assert.doesNotMatch(firstPrompt, /previous attempt|previous generated attempt/i);
+
+  // Retry WITH prior candidate image attached preserves the prior-attempt clause.
+  await h.action(review, review.outfits[0], "retry", { prompt: "Show the shoes clearly" });
+  review = await h.settled(created.id);
+  const retryWithImagePrompt = h.requests[1].form.get("prompt");
+  assert.match(retryWithImagePrompt, /previous generated attempt/);
+  assert.match(retryWithImagePrompt, /Corrective direction for this attempt: Show the shoes clearly/);
+  assert.match(retryWithImagePrompt, /from the previous attempt/);
+
+  // Remove the candidate photo so previousCandidate falls back to null, then retry with a note.
+  const jobFile = path.join(h.dataDir, "outfit-jobs", created.id, "job.json");
+  const stored = JSON.parse(await readFile(jobFile, "utf8"));
+  await rm(path.join(h.dataDir, "outfit-jobs", created.id, stored.outfits[0].internal.candidateFile));
+  await h.action(review, review.outfits[0], "retry", { prompt: "Keep natural daylight" });
+  review = await h.settled(created.id);
+  const retryWithoutImagePrompt = h.requests[2].form.get("prompt");
+  assert.match(retryWithoutImagePrompt, /Corrective direction for this attempt: Keep natural daylight/);
+  assert.doesNotMatch(retryWithoutImagePrompt, /previous attempt|previous generated attempt/i);
+});
+
 test("Vite-order module reload takes ownership before recovery and ignores late old-generation output", async (t) => {
   let release;
   let signal;

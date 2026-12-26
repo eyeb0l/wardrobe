@@ -35,6 +35,15 @@ test("arbitrary invented settings are accepted and scene history is bounded with
   const recentSettings = Array.from({ length: 50 }, (_, index) => `Previously planned place ${index}`);
   const prompt = buildModeledSettingPrompt({ recentSettings: [...recentSettings, null, ""] });
   assert.deepEqual(JSON.parse(prompt.split("Context (JSON):\n")[1]).recentSettings, recentSettings.slice(-24));
+
+  const middle = Array.from({ length: 24 }, (_, index) => `Distinct place ${index}`);
+  const repeated = buildModeledSettingPrompt({
+    previousSetting: "Latest scene B",
+    recentSettings: ["Repeated scene A", ...middle, "  Repeated scene A  ", "Latest scene B"],
+  });
+  const parsed = JSON.parse(repeated.split("Context (JSON):\n")[1]).recentSettings;
+  assert.equal(parsed.length, 24);
+  assert.deepEqual(parsed, [...middle.slice(2), "Repeated scene A", "Latest scene B"]);
 });
 
 test("marked edits keep the photo first and hold the framing", () => {

@@ -451,3 +451,62 @@ test('cloud migration rejects a local job stuck in cleaning before uploading any
   const files = await snapshotWardrobe(dataDir);
   assert.ok(files.some(file => file.name.endsWith('/job.json')));
 });
+
+for (const target of ['local', 'cloud']) {
+  test(`${target} identical reimport performs zero library.json writes while repairing missing images and publishing real edits`, async t => {
+    const h = await setup(t);
+    const { destinationFingerprint } = await import('./backup-core.mjs');
+    const selected = target === 'cloud' ? h.selected : await skillStorage({ target, repo: h.root, dataDir: path.join(h.root, 'noop-data') });
+    const libraryPath = path.join(selected.dataDir, 'library.json');
+    const importedDir = path.join(selected.dataDir, 'imported');
+    const first = await importReviewedClothes({ ...h.options, selected });
+
+    // Track writes to library.json and snapshot fingerprint/timestamp before identical rerun.
+    let libraryWrites = 0;
+    const baseStore = selected.store;
+    const trackedStore = {
+      ...baseStore,
+      writeFile: async (file, ...args) => {
+        if (path.resolve(String(file)) === path.resolve(libraryPath) || String(file).includes('library.json')) libraryWrites++;
+        return baseStore.writeFile(file, ...args);
+      },
+      rename: async (src, dest) => {
+        if (path.resolve(String(dest)) === path.resolve(libraryPath)) libraryWrites++;
+        return baseStore.rename(src, dest);
+      },
+    };
+    const trackedSelected = { ...selected, store: trackedStore };
+    const cloudRows = async () => (await h.pg.query('SELECT path, kind, text_content, blob_url, size, updated_at FROM wardrobe_files ORDER BY path')).rows;
+    const fingerprintBefore = target === 'cloud' ? destinationFingerprint(await cloudRows()) : null;
+    const mtimeBefore = target === 'local' ? (await fs.stat(libraryPath)).mtimeMs : null;
+
+    await importReviewedClothes({ ...h.options, selected: trackedSelected });
+    assert.equal(libraryWrites, 0, 'identical reimport must not rewrite library.json');
+    if (target === 'cloud') {
+      assert.equal(destinationFingerprint(await cloudRows()), fingerprintBefore);
+    } else {
+      assert.equal((await fs.stat(libraryPath)).mtimeMs, mtimeBefore);
+    }
+
+    // Missing original image is still repaired on rerun without rewriting unchanged library.json.
+    const assetFile = path.join(importedDir, first.items[0].assetName);
+    if (target === 'cloud') await h.store.withLease(() => h.store.rm(assetFile));
+    else await fs.rm(assetFile);
+    await importReviewedClothes({ ...h.options, selected: trackedSelected });
+    assert.equal(libraryWrites, 0, 'repairing a missing asset still avoids rewriting identical library.json');
+    assert.deepEqual(Buffer.from(await baseStore.readFile(assetFile)), h.cutout);
+
+    // Metadata edit publishes updated library.json.
+    await fs.writeFile(h.manifest, JSON.stringify({ items: [{ ...h.item, name: 'Updated name' }] }));
+    await importReviewedClothes({ ...h.options, selected: trackedSelected });
+    assert.ok(libraryWrites > 0, 'metadata edit writes library.json');
+    assert.equal(JSON.parse(await baseStore.readFile(libraryPath, 'utf8')).find(r => r.id === first.items[0].id).name, 'Updated name');
+
+    // Changed modeled asset publishes updated library.json.
+    const writesAfterMeta = libraryWrites;
+    await fs.writeFile(h.root + '/modeled/piece.png', await sharp({ create: { width: 60, height: 60, channels: 4, background: 'green' } }).png().toBuffer());
+    const third = await importReviewedClothes({ ...h.options, selected: trackedSelected });
+    assert.ok(libraryWrites > writesAfterMeta, 'changed modeled asset writes library.json');
+    assert.notEqual(third.items[0].modeledAssetName, first.items[0].modeledAssetName);
+  });
+}

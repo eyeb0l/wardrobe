@@ -6,7 +6,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import sharp from "sharp";
-import { contactTiles, contactThumbnail } from "./contact-tiles.mjs";
+import { contactTiles, contactThumbnail, localTileCacheStats } from "./contact-tiles.mjs";
 import { withStorage } from "./storage-fs.mjs";
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -135,4 +135,52 @@ test("hosted tiles persist by immutable source, skip original downloads on later
   const [uncached] = await withStorage(h.cold(), () => contactTiles([[files[1]]]));
   assert.equal(uncached.hash, sha256(bytes[1]), "an uninitialised cache table only disables persistence");
   assert.equal((await h.store.collectGarbage()).contactTilesPruned, undefined);
+});
+
+test("concurrent identical local misses keep exact cache byte accounting and return independent buffers", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "wardrobe-tiles-dup-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  // Build distinct batches of 6 identical files each to exercise overlapping cold misses.
+  const makeBatch = async (index) => {
+    const raw = Buffer.alloc(236 * 252 * 4);
+    for (let i = 0; i < raw.length; i += 4) {
+      raw[i] = (i * 7 + index * 31) & 255;
+      raw[i + 1] = (i * 13 + index * 17) & 255;
+      raw[i + 2] = (i * 29 + index * 11) & 255;
+      raw[i + 3] = 255;
+    }
+    const png = await sharp(raw, { raw: { width: 236, height: 252, channels: 4 } }).png().toBuffer();
+    const files = [];
+    for (let copy = 0; copy < 6; copy += 1) {
+      const file = path.join(root, `batch-${index}-copy-${copy}.png`);
+      await writeFile(file, png);
+      files.push(file);
+    }
+    return files;
+  };
+
+  const firstFiles = await makeBatch(0);
+  const firstResults = await contactTiles(firstFiles.map((file) => [file]));
+  assert.equal(firstResults.length, 6);
+  const expectedTile = Buffer.from(firstResults[0].tile);
+  firstResults[0].tile.fill(0);
+  for (let i = 1; i < firstResults.length; i += 1) {
+    assert.deepEqual(firstResults[i].tile, expectedTile, "concurrent consumers receive independent buffers");
+  }
+  const afterFirst = localTileCacheStats();
+  assert.equal(afterFirst.bytes, afterFirst.residentBytes, "tracked bytes match resident tile lengths after concurrent misses");
+
+  // Run enough 6-way concurrent duplicate batches to verify no phantom byte drift.
+  for (let batch = 1; batch <= 12; batch += 1) {
+    const files = await makeBatch(batch);
+    await contactTiles(files.map((file) => [file]));
+    const stats = localTileCacheStats();
+    assert.equal(stats.bytes, stats.residentBytes, `exact byte accounting after batch ${batch}`);
+    assert.ok(stats.bytes <= 32 * 1024 * 1024);
+  }
+  // A subsequent read of a recently cached file hits the local cache without growing tracked bytes.
+  const beforeHit = localTileCacheStats();
+  const [hit] = await contactTiles([[firstFiles[0]]]);
+  assert.deepEqual(hit.tile, expectedTile);
+  assert.deepEqual(localTileCacheStats(), beforeHit);
 });
