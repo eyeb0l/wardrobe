@@ -182,8 +182,9 @@ test('malformed legacy edits do not hide a successfully loaded wardrobe shortlis
   await panel(page).getByRole('combobox',{name:'Shortlist occasion'}).selectOption('casual');
   await expect(names(page)).toHaveText(['A walk in the park','Dinner in rust','Linen afternoon']);
   await expect(panel(page).getByRole('button',{name:'Choose A walk in the park'})).toBeEnabled();
+  wardrobe.items.find(i=>i.id==='top-2').availability='laundry';
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
-  await expect(names(page)).toHaveCount(3);
+  await expect(names(page)).toHaveText(['Dinner in rust','Linen afternoon','An autumn favourite']);
   expect(await page.evaluate(()=>localStorage.getItem('open-wardrobe-edits-v1'))).toBe('{invalid');
   await panel(page).screenshot({path:info.outputPath('shortlist-migration-warning.png')});
   expect(wardrobe.posts).toHaveLength(0);

@@ -76,7 +76,7 @@ test('upload offers optional gentle tidying and holds the result for review', as
   await expect(tidy).not.toBeChecked();
   await expect(page.getByRole('radio', { name: 'Extract garment', exact: false })).toBeChecked();
   await page.getByRole('button', { name: 'Extract garment', exact: true }).click();
-  expect(approvals).toEqual([{ tidyGarment: true }, { tidyGarment: false }]);
+  await expect.poll(() => approvals).toEqual([{ tidyGarment: true }, { tidyGarment: false }]);
   await expect(page.locator('vite-error-overlay')).toHaveCount(0);
   expect(await page.locator('.import-popover').evaluate(e => e.scrollWidth > e.clientWidth)).toBe(false);
   await writeHealth(info, health);

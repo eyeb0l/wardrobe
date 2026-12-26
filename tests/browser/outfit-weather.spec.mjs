@@ -30,7 +30,7 @@ const cors = { 'access-control-allow-origin': '*' };
 
 const test = base.extend({
   wardrobe: async ({ page, context }, use, info) => {
-    const state = { items: structuredClone(pieces), outfits: structuredClone(saved), plans: [], plansRevision: 'initial', hasApiKey: false, forecastRequests: [], geocodeRequests: [], weatherPosts: [], estimates: [], failForecast: 0, failEstimate: 0, expected: [] };
+    const state = { items: structuredClone(pieces), outfits: structuredClone(saved), plans: [], plansRevision: 'initial', hasApiKey: false, forecastRequests: [], weatherPosts: [], estimates: [], failForecast: 0, failEstimate: 0, expected: [] };
     const expectedUrl = url => state.expected.some(pattern => pattern.test(url));
     const health = healthOf(page, {
       allowConsole: m => expectedUrl(m.location().url || '') || state.expected.some(pattern => pattern.test(m.text())),
@@ -45,9 +45,9 @@ const test = base.extend({
       return route.fulfill({ headers: cors, json: forecast });
     });
     await context.route('https://geocoding-api.open-meteo.com/**', route => {
-      const url = new URL(route.request().url());
-      state.geocodeRequests.push(url);
-      const results = url.searchParams.get('name') === 'Nowhere' ? undefined : [
+      const name = new URL(route.request().url()).searchParams.get('name');
+      if (!['Nowhere', 'London'].includes(name)) health.errors.push(`Unexpected place search ${name}`);
+      const results = name !== 'London' ? undefined : [
         { name: 'London', latitude: 51.50853, longitude: -0.12574, country: 'United Kingdom', admin1: 'England' },
         { name: 'London', latitude: 42.98339, longitude: -81.23304, country: 'Canada', admin1: 'Ontario' },
       ];
@@ -143,6 +143,7 @@ test('choose a weather location, match plans and the shortlist to the forecast, 
   await expect(choices(page)).toHaveText([/Wool coat walk.*Good for the weather/, /Soft knit errands.*Workable with care/, /Plain Tuesday.*No weather details/]);
   await expect(shortlist(page).getByText('1 look is left out because it doesn’t suit today’s weather.', { exact: false })).toBeVisible();
   await expect(shortlist(page).getByText('1 saved look has no weather details', { exact: false })).toBeVisible();
+  await shortlist(page).screenshot({ path: info.outputPath('weather-shortlist.png') });
   await shortlist(page).getByRole('radio', { name: 'Tomorrow', exact: true }).check();
   await expect(choices(page)).toHaveText([/Linen lunch.*Workable/, /Soft knit errands.*Workable/, /Plain Tuesday/]);
   await expect(shortlist(page).getByText('doesn’t suit tomorrow’s weather', { exact: false })).toBeVisible();
@@ -166,7 +167,6 @@ test('choose a weather location, match plans and the shortlist to the forecast, 
   await expect(plan(page, true).getByText(/Not ideal for the weather\. Likely too warm/)).toBeVisible();
 
   await page.getByRole('region', { name: 'Your plans' }).screenshot({ path: info.outputPath('weather-plans.png') });
-  await shortlist(page).screenshot({ path: info.outputPath('weather-shortlist.png') });
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({ path: info.outputPath('weather-first-viewport.png') });
 

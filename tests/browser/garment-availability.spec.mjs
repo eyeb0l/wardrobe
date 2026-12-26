@@ -1,6 +1,6 @@
 import { test as base, expect } from '@playwright/test';
-import { writeFile } from 'node:fs/promises';
 import sharp from 'sharp';
+import { healthOf, writeHealth } from './browser-health.mjs';
 
 const artwork = async color => `data:image/png;base64,${(await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><rect width="400" height="400" fill="#eee8de"/><path d="M135 70 L175 55 Q200 82 225 55 L265 70 L320 150 L280 180 L255 150 L260 330 H140 L145 150 L120 180 L80 150Z" fill="${color}"/></svg>`)).png().toBuffer()).toString('base64')}`;
 const photos = await Promise.all(['#35495a','#c5b79a','#827455','#a76e58'].map(artwork));
@@ -18,12 +18,11 @@ const saved = [
 const test=base.extend({
   wardrobe:async({page,context},use,info)=>{
     const state={items:structuredClone(initial),outfits:structuredClone(saved),updates:[],failWrite:false,failRead:false,conflict:false};
-    const health={errors:[],failedRequests:[],httpErrors:[]};
-    const expectedStatus=(status,url)=>[409,503].includes(status)&&['/api/import/wardrobe','/api/import/wardrobe/availability'].includes(new URL(url).pathname);
-    page.on('pageerror',e=>health.errors.push(e.message));
-    page.on('console',m=>{if(m.type()==='error'&&!(/409 \(Conflict\)|503 \(Service Unavailable\)/.test(m.text())&&['/api/import/wardrobe','/api/import/wardrobe/availability'].includes(new URL(m.location().url||'http://test').pathname)))health.errors.push(m.text());});
-    page.on('requestfailed',r=>{if(!r.failure()?.errorText.includes('ERR_ABORTED'))health.failedRequests.push(r.url());});
-    page.on('response',r=>{if(r.status()>=400&&!expectedStatus(r.status(),r.url()))health.httpErrors.push(r.url());});
+    const expectedPath=url=>['/api/import/wardrobe','/api/import/wardrobe/availability'].includes(new URL(url).pathname);
+    const health=healthOf(page,{
+      allowConsole:m=>/409 \(Conflict\)|503 \(Service Unavailable\)/.test(m.text())&&expectedPath(m.location().url||'http://test'),
+      allowHttp:r=>[409,503].includes(r.status())&&expectedPath(r.url()),
+    });
     await page.clock.setFixedTime(new Date('2026-10-22T12:00:00Z'));
     await context.addInitScript(()=>localStorage.setItem('wardrobe:welcome:v1','complete'));
     await context.route('**/api/**',async route=>{
@@ -62,8 +61,7 @@ const test=base.extend({
     await use(state);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
-    await writeFile(info.outputPath('browser-health.json'),JSON.stringify(health,null,2));
-    expect(health).toEqual({errors:[],failedRequests:[],httpErrors:[]});
+    await writeHealth(info,health);
   },
 });
 const nav=(page,name)=>page.getByRole('navigation',{name:'Main navigation'}).getByRole('link',{name,exact:true});

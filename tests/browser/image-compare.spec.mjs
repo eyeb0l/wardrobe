@@ -160,9 +160,13 @@ test('a previous image that fails to load falls back to the new one alone', asyn
   await importRoutes(page, health, job, assets);
   await page.route(url => url.pathname === missing, route => route.abort('blockedbyclient'));
   await openImportReview(page, 'Create new photo');
-  await expect(page.getByRole('img', { name: 'Generated modelled look' })).toBeVisible();
+  const generated = page.getByRole('img', { name: 'Generated modelled look' });
   await expect(page.locator('.import-editor .image-compare')).toHaveCount(0);
-  health.failedRequests = health.failedRequests.filter(item => !item.includes(missing));
+  await expect(generated).toBeVisible();
+  await expect.poll(() => generated.evaluate(image => image.complete && image.naturalWidth > 0 && new URL(image.currentSrc).pathname)).toBe(current);
+  const isPrevious = item => new URL(item).pathname === missing;
+  await expect.poll(() => health.failedRequests.some(isPrevious)).toBe(true);
+  health.failedRequests = health.failedRequests.filter(item => !isPrevious(item));
   health.errors = health.errors.filter(item => !item.includes('ERR_BLOCKED_BY_CLIENT'));
   await finish(page, info, health);
 });

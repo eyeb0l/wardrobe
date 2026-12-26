@@ -22,9 +22,14 @@ const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="720" vi
   <path d="M300 180 V593 M230 390 H278 V438 H230 Z M322 390 H370 V438 H322 Z" fill="none" stroke="#365264" stroke-width="3"/>
   <g fill="#d2c5a5"><circle cx="309" cy="270" r="5"/><circle cx="309" cy="340" r="5"/><circle cx="309" cy="470" r="5"/><circle cx="309" cy="540" r="5"/></g>
 </svg>`;
-const png = await sharp(Buffer.from(svg)).png().toBuffer();
-const jpeg = await sharp(png).jpeg({ quality: 90 }).toBuffer();
-const imageDataUrl = `data:image/jpeg;base64,${jpeg.toString('base64')}`;
+// The product, an uploaded replacement and a try-on result must look different,
+// or showing or sending the wrong one would pass.
+const artwork = fill => sharp(Buffer.from(svg.replace('fill="#547286"', `fill="${fill}"`)));
+const asJpegUrl = bytes => `data:image/jpeg;base64,${bytes.toString('base64')}`;
+const png = await artwork('#8a5a44').png().toBuffer();
+const jpeg = await artwork('#547286').jpeg({ quality: 90 }).toBuffer();
+const imageDataUrl = asJpegUrl(jpeg);
+const previewDataUrl = asJpegUrl(await artwork('#5f7350').jpeg({ quality: 90 }).toBuffer());
 const reference = { id: 'fixture-reference', label: 'Reference photo', imageUrl: imageDataUrl };
 const wardrobe = ['Everyday trousers', 'White shirt', 'Leather trainers'].map((name, index) => ({
   id: `fixture-${index}`, name, part: index === 0 ? 'lowerbody' : index === 1 ? 'upperbody' : 'shoes',
@@ -87,7 +92,7 @@ const test = base.extend({
       if (path === '/api/shopping/try-on') {
         state.tryOns.push(route.request().postDataJSON());
         if (state.tryOnHandler) return state.tryOnHandler(route);
-        return route.fulfill({ json: { imageDataUrl } });
+        return route.fulfill({ json: { imageDataUrl: previewDataUrl } });
       }
       if (path === '/api/shopping/analyze') {
         state.analyses.push(route.request().postDataJSON());
@@ -131,6 +136,12 @@ async function importProduct(page) {
   await page.getByRole('button', { name: 'Import link', exact: true }).click();
   await expect(page.locator('.shopping-product-source a')).toBeVisible();
   await expect(page.locator('.shopping-upload-preview')).toBeVisible();
+}
+
+async function expectReplacementAnalysed(page, { image }) {
+  expect(image).toMatch(/^data:image\/jpeg;base64,/);
+  expect(image).not.toBe(imageDataUrl);
+  await expect(page.locator('.shopping-upload-preview')).toHaveAttribute('src', image);
 }
 
 test('imports product details and waits for an explicit assessment', async ({ page, shopping }, testInfo) => {
@@ -188,7 +199,7 @@ test('replacement upload clears retailer details and invalidates the previous re
   await expect(page.getByRole('heading', { name: 'Worth considering', exact: true })).toBeVisible();
   expect(shopping.analyses).toHaveLength(2);
   expect(shopping.analyses[1].websiteSource).toBeUndefined();
-  expect(shopping.analyses[1].image).toMatch(/^data:image\/jpeg;base64,/);
+  await expectReplacementAnalysed(page, shopping.analyses[1]);
 });
 
 test('remove clears imported candidate and the assessment; ordinary upload still works', async ({ page, shopping }) => {
@@ -289,7 +300,7 @@ for (const mode of ['paste', 'drop']) {
     await page.getByRole('button', { name: 'Check this piece', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Worth considering', exact: true })).toBeVisible();
     expect(shopping.analyses[0].websiteSource).toBeUndefined();
-    expect(shopping.analyses[0].image).toMatch(/^data:image\/jpeg;base64,/);
+    await expectReplacementAnalysed(page, shopping.analyses[0]);
   });
 }
 
@@ -302,7 +313,7 @@ test('Try it on requests a preview only when asked, labels it and drops it with 
 
   let release;
   const gate = new Promise(resolve => { release = resolve; });
-  shopping.state.tryOnHandler = async route => { await gate; shopping.state.tryOnHandler = null; return route.fulfill({ json: { imageDataUrl } }); };
+  shopping.state.tryOnHandler = async route => { await gate; shopping.state.tryOnHandler = null; return route.fulfill({ json: { imageDataUrl: previewDataUrl } }); };
   await tryOnButton.click();
   await expect(page.getByRole('button', { name: 'Creating your preview…', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Check this piece', exact: false })).toBeDisabled();
@@ -316,6 +327,7 @@ test('Try it on requests a preview only when asked, labels it and drops it with 
 
   const preview = page.getByRole('img', { name: 'AI preview of you wearing this piece', exact: true });
   await expect(preview).toBeVisible();
+  await expect(preview).toHaveAttribute('src', previewDataUrl);
   await expect(page.getByText("It can't show size or fit", { exact: false })).toBeVisible();
   expect(shopping.tryOns).toHaveLength(1);
   expect(shopping.tryOns[0]).toEqual({ image: imageDataUrl, modelReferenceId: reference.id, modelReferenceVersion: reference.imageUrl, websiteSource: source });

@@ -5,7 +5,7 @@ import { healthOf, writeHealth } from './browser-health.mjs';
 const { photos, initial, saved } = wardrobeSeed();
 const test=base.extend({
   wardrobe:async({page,context},use,info)=>{
-    const state={items:structuredClone(initial),outfits:structuredClone(saved),failRead:false,plans:[],plansRevision:"initial",posts:[],failCollection:false};
+    const state={items:structuredClone(initial),outfits:structuredClone(saved),failRead:false,plans:[],plansRevision:"initial",posts:[],failCollection:false,repaired:new Set()};
     const expectedStatus=(status,url)=>[409,503].includes(status)&&['/api/import/wardrobe','/api/import/wardrobe/availability','/api/outfits/plans','/api/outfits'].includes(new URL(url).pathname);
     const health = healthOf(page, {
       allowConsole: m => /409 \(Conflict\)|503 \(Service Unavailable\)/.test(m.text())&&['/api/import/wardrobe','/api/import/wardrobe/availability','/api/outfits/plans','/api/outfits'].includes(new URL(m.location().url||'http://test').pathname),
@@ -17,7 +17,7 @@ const test=base.extend({
     await context.route('**/api/**',async route=>{
       const shared=await sharedWardrobeReply(route,state);if(shared)return route.fulfill(shared);
       const p=new URL(route.request().url()).pathname, method=route.request().method();
-      if(p==='/api/import/library/broken.png')return route.fulfill({contentType:'image/png',body:'invalid image'});
+      if(p.startsWith('/api/import/library/broken'))return route.fulfill({contentType:'image/png',headers:{'cache-control':'no-store'},body:state.repaired.has(p)?Buffer.from(photos[0].split(',')[1],'base64'):'invalid image'});
       if(p.endsWith('/accessories'))return route.fulfill({json:{hasApiKey:false}});
       const wear=p.match(/^\/api\/outfits\/([^/]+)\/wears(?:\/([^/]+)\/remove)?$/);
       if(wear&&method==='POST'){
@@ -99,11 +99,11 @@ test('matching Ready looks filter by occasion and directly open today or tomorro
   const chooser=page.getByRole('dialog',{name:'Plan for tomorrow',exact:true});
   await expect(chooser.getByRole('combobox',{name:'Saved look'})).toHaveValue('navy-variation');
   await chooser.getByRole('button',{name:'Save plan',exact:true}).click();
-  expect(wardrobe.plans).toEqual([{date:'2026-10-24',outfitId:'navy-variation'}]);
+  await expect.poll(()=>wardrobe.plans).toEqual([{date:'2026-10-24',outfitId:'navy-variation'}]);
   await nav(page,'Wardrobe').click();await openNavy(page);
   await history(page).getByRole('article',{name:'An easy morning',exact:true}).getByRole('button',{name:'Plan for today',exact:true}).click();
   await page.getByRole('dialog',{name:'Plan for today',exact:true}).getByRole('button',{name:'Save plan',exact:true}).click();
-  expect(wardrobe.plans).toHaveLength(2);
+  await expect.poll(()=>wardrobe.plans).toHaveLength(2);
   await page.reload();
   await expect(page.getByRole('article',{name:'Today’s plan'}).getByRole('heading',{name:'An easy morning'})).toBeVisible();
 });
@@ -164,18 +164,30 @@ test('collection and wardrobe refresh failures hide stale choices and recover; d
   await expect(history(page).getByRole('article')).toHaveCount(3);
 });
 
-test('broken cutouts and look previews are excluded, retryable, and never enabled for planning',async({page,wardrobe})=>{
-  wardrobe.items.find(i=>i.id==='navy').image='/api/import/library/broken.png';
+for(const recovery of ['Retry','a replaced image'])test(`broken cutouts and look previews are excluded, never enabled for planning, and recover through ${recovery}`,async({page,wardrobe})=>{
+  const retry=recovery==='Retry',cutout='/api/import/library/broken-cutout.png',preview='/api/import/library/broken-look.png';
+  wardrobe.items.find(i=>i.id==='navy').image=cutout;
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
   await expect(panel(page).getByRole('button',{name:'Wear Navy blouse',exact:true})).toHaveCount(0);
   await expect(panel(page).getByRole('button',{name:'Retry cutouts',exact:true})).toBeVisible();
-  wardrobe.items.find(i=>i.id==='navy').image=photos[0];
-  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await openNavy(page);
-  wardrobe.outfits.find(o=>o.id==='navy-variation').image='/api/import/library/broken.png';
+  if(retry){
+    wardrobe.repaired.add(cutout);
+    await panel(page).getByRole('button',{name:'Retry cutouts',exact:true}).click();
+  }else{
+    wardrobe.items.find(i=>i.id==='navy').image=photos[0];
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  }
+  await openNavy(page);
+  wardrobe.outfits.find(o=>o.id==='navy-variation').image=preview;
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
   await expect(history(page).getByRole('article',{name:'Navy for work',exact:true})).toHaveCount(0);
   await expect(history(page).getByRole('button',{name:'Retry look images',exact:true})).toBeVisible();
-  wardrobe.outfits.find(o=>o.id==='navy-variation').image=photos[0];
-  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  if(retry){
+    wardrobe.repaired.add(preview);
+    await history(page).getByRole('button',{name:'Retry look images',exact:true}).click();
+  }else{
+    wardrobe.outfits.find(o=>o.id==='navy-variation').image=photos[0];
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  }
   await expect(history(page).getByRole('article',{name:'Navy for work',exact:true}).getByRole('button',{name:'Plan for tomorrow',exact:true})).toBeEnabled();
 });
