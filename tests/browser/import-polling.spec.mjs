@@ -1,7 +1,6 @@
 import { test, expect } from '@playwright/test';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
 import sharp from 'sharp';
+import { healthOf, writeHealth } from './browser-health.mjs';
 
 const png = `data:image/png;base64,${(await sharp({ create: { width: 64, height: 64, channels: 4, background: '#567586' } }).png().toBuffer()).toString('base64')}`;
 const ids = ['00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b'];
@@ -11,16 +10,11 @@ const job = (id, name, garment) => ({ id, status: 'active', canUseOriginal: fals
   stages: { crop: stage('approved', { assetUrl: png }), garment: garment === 'review' ? stage('review', { assetUrl: png, source: 'generated' }) : stage(garment), modeled: stage('pending') } });
 
 test('import progress polls every active job in one gently paced request', async ({ page }, testInfo) => {
-  const health = { errors: [], failedRequests: [], httpErrors: [] };
-  page.on('pageerror', error => health.errors.push(error.message));
-  page.on('console', message => { if (message.type() === 'error') health.errors.push(message.text()); });
-  page.on('requestfailed', request => { if (!request.failure()?.errorText.includes('ERR_ABORTED')) health.failedRequests.push(request.url()); });
-  page.on('response', response => { if (response.status() >= 400) health.httpErrors.push(response.url()); });
+  const health = healthOf(page);
   const jobs = new Map([[ids[0], job(ids[0], 'Blue top', 'processing')], [ids[1], job(ids[1], 'Rose top', 'processing')]]);
   const polls = [], singleReads = [];
   await page.addInitScript(() => localStorage.setItem('wardrobe:welcome:v1', 'complete'));
   await page.route('**/api/**', async route => {
-    if (new URL(route.request().url()).pathname === '/api/outfits' && route.request().method() === 'GET') return route.fulfill({ json: { outfits: [] } });
     const url = new URL(route.request().url());
     if (url.pathname === '/api/import/wardrobe') return route.fulfill({ json: [] });
     if (url.pathname === '/api/import/config') return route.fulfill({ json: { ready: true, hasApiKey: true, hasModelReference: true, modelReferences: [{ id: 'default', label: 'Default', imageUrl: png }] } });
@@ -34,7 +28,6 @@ test('import progress polls every active job in one gently paced request', async
     }
     if (url.pathname === '/api/import/jobs') return route.fulfill({ json: [...jobs.values()] });
     if (url.pathname.startsWith('/api/import/jobs/')) { singleReads.push(url.pathname); return route.fulfill({ json: jobs.get(url.pathname.split('/').pop()) }); }
-    if (url.pathname.startsWith('/api/outfits') || url.pathname.startsWith('/api/shopping')) return route.fulfill({ status: 404, json: {} });
     health.errors.push(`Unexpected API ${url.pathname}`);
     return route.fulfill({ status: 500, json: {} });
   });
@@ -62,10 +55,7 @@ test('import progress polls every active job in one gently paced request', async
   expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
   await page.screenshot({ path: testInfo.outputPath('import-polling-review.png'), fullPage: true });
 
-  const file = testInfo.outputPath('browser-health.json');
-  await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, JSON.stringify(health, null, 2));
-  expect(health).toEqual({ errors: [], failedRequests: [], httpErrors: [] });
+  await writeHealth(testInfo, health);
 });
 
 test('02-05: confirmed missing jobs are removed from polling while finishing jobs complete and polling stops', async ({ page }, testInfo) => {
@@ -112,8 +102,5 @@ test('02-05: confirmed missing jobs are removed from polling while finishing job
   await expect(page.getByText('Rose top')).toBeVisible();
   await expect(page.getByText('Blue top')).toHaveCount(0);
 
-  const file = testInfo.outputPath('browser-health.json');
-  await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, JSON.stringify(health, null, 2));
-  expect(health).toEqual({ errors: [], failedRequests: [], httpErrors: [] });
+  await writeHealth(testInfo, health);
 });

@@ -1,28 +1,13 @@
 import { test, expect } from '@playwright/test';
-import { writeFile } from 'node:fs/promises';
 import sharp from 'sharp';
+import { finish, healthOf } from './browser-health.mjs';
+import { importJob, importRoutes, openImportReview, openOutfitReview, stage } from './review-fixtures.mjs';
 
 const BLUE = [47, 93, 138];
 const RUST = [122, 59, 46];
 const svg = (w, h, fill, background) => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">${background ? `<rect width="${w}" height="${h}" fill="${background}"/>` : ''}<rect x="${w * .1}" y="${h * .1}" width="${w * .8}" height="${h * .8}" fill="${fill}"/></svg>`);
 const png = (w, h, [r, g, b], background = '#c9c4bb') => sharp(svg(w, h, `rgb(${r},${g},${b})`, background)).png().toBuffer();
 const asDataUrl = bytes => `data:image/png;base64,${bytes.toString('base64')}`;
-
-function healthOf(page) {
-  const health = { errors: [], failedRequests: [], httpErrors: [] };
-  page.on('pageerror', e => health.errors.push(e.message));
-  page.on('console', m => { if (m.type() === 'error') health.errors.push(m.text()); });
-  page.on('requestfailed', r => { if (!r.failure()?.errorText.includes('ERR_ABORTED')) health.failedRequests.push(r.url()); });
-  page.on('response', r => { if (r.status() >= 400) health.httpErrors.push(r.url()); });
-  return health;
-}
-
-async function finish(page, info, health) {
-  await expect(page.locator('vite-error-overlay')).toHaveCount(0);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await writeFile(info.outputPath('browser-health.json'), JSON.stringify(health, null, 2));
-  expect(health).toEqual({ errors: [], failedRequests: [], httpErrors: [] });
-}
 
 // Reads what is really painted, so a slider that moves without revealing the
 // other image fails.
@@ -74,43 +59,15 @@ async function exerciseSlider(page, root) {
   await expect(slider).toHaveValue('99');
 }
 
-const stage = (status, extra = {}) => ({ status, decision: null, attempts: 1, assetUrl: null, error: null, prompt: null, ...extra });
-
 test('compare a regenerated outfit photo with the one it replaces', async ({ page }, info) => {
   const health = healthOf(page);
   const previous = asDataUrl(await png(1024, 1024, BLUE));
   const next = asDataUrl(await png(1024, 1024, RUST));
-  const garments = ['Blue shirt', 'Grey trousers'].map((name, i) => ({ id: `g${i}`, name, part: i ? 'lowerbody' : 'upperbody', image: previous, modeledImage: previous, color: '#2f5d8a', tags: [] }));
-  const outfit = { id: 'look-one', name: 'Linen lunch', occasion: ['casual'], garmentIds: ['g0', 'g1'], status: 'review', source: 'generated', attempts: 1, image: previous, previousImage: null, reason: 'Clean and calm.', setting: 'A quiet courtyard.' };
-  const job = { id: '00000000-0000-4000-8000-0000000000aa', count: 1, status: 'review', outfits: [outfit], createdAt: '2026-11-05T09:00:00.000Z', updatedAt: '2026-11-05T09:00:00.000Z' };
-  const references = { ready: true, hasApiKey: true, hasModelReference: true, modelReferences: [{ id: 'default', label: 'Default', imageUrl: previous }] };
-  await page.addInitScript(() => localStorage.setItem('wardrobe:welcome:v1', 'complete'));
-  await page.route('**/api/**', async route => {
-    const req = route.request();
-    const p = new URL(req.url()).pathname;
-    if (p === '/api/import/wardrobe') return route.fulfill({ json: garments });
-    if (p === '/api/import/config') return route.fulfill({ json: references });
-    if (p === '/api/import/jobs') return route.fulfill({ json: [] });
-    if (p === '/api/outfits/config') return route.fulfill({ json: { ...references, maxCount: 6 } });
-    if (p === '/api/outfits/jobs') return route.fulfill({ json: { jobs: [job] } });
-    if (p === `/api/outfits/jobs/${job.id}`) return route.fulfill({ json: job });
-    if (p === `/api/outfits/jobs/${job.id}/outfits/look-one/retry`) {
-      Object.assign(outfit, { image: next, previousImage: previous, attempts: 2 });
-      return route.fulfill({ status: 202, json: job });
-    }
-    if (p === `/api/outfits/jobs/${job.id}/outfits/look-one/approve`) {
-      Object.assign(outfit, { status: 'accepted' });
-      return route.fulfill({ json: job });
-    }
-    if (p === '/api/outfits') return route.fulfill({ json: { outfits: [] } });
-    if (req.method() === 'GET') return route.fulfill({ json: {} });
-    health.errors.push(`Unexpected API ${req.method()} ${p}`);
-    return route.fulfill({ status: 500, json: {} });
+  const dialog = await openOutfitReview(page, health, previous, {
+    outfitExtra: { previousImage: null },
+    allowApprove: true,
+    onRetry: outfit => Object.assign(outfit, { image: next, previousImage: previous, attempts: 2 }),
   });
-  await page.goto('/outfits');
-  await page.getByRole('button', { name: /Review outfits/ }).click();
-  const dialog = page.getByRole('dialog', { name: '1 outfit idea', exact: true });
-  await expect(dialog.getByRole('heading', { name: 'Linen lunch' })).toBeVisible();
 
   // A first attempt has nothing to compare.
   await expect(dialog.locator('.image-compare')).toHaveCount(0);
@@ -128,43 +85,6 @@ test('compare a regenerated outfit photo with the one it replaces', async ({ pag
   await finish(page, info, health);
 });
 
-function importRoutes(page, health, job, assets, regenerate) {
-  return page.route('**/api/**', async route => {
-    const req = route.request();
-    const url = new URL(req.url());
-    const p = url.pathname;
-    const asset = Object.values(assets).find(item => item.path === p);
-    if (asset) return route.fulfill({ contentType: 'image/png', body: asset.body });
-    if (p === '/api/import/wardrobe') return route.fulfill({ json: [] });
-    if (p === '/api/import/config') return route.fulfill({ json: { ready: true, hasApiKey: true, hasModelReference: true, modelReferences: [{ id: 'default', label: 'Default', imageUrl: Object.values(assets)[0].path }] } });
-    if (p === '/api/import/jobs') return route.fulfill({ json: url.searchParams.has('ids') ? { jobs: [job], missing: [] } : [job] });
-    const stageName = p.match(new RegExp(`^/api/import/jobs/${job.id}/stages/(garment|modeled)/regenerate$`))?.[1];
-    if (stageName) {
-      regenerate(stageName);
-      return route.fulfill({ status: 202, json: job });
-    }
-    if (p === '/api/outfits') return route.fulfill({ json: { outfits: [] } });
-    if (req.method() === 'GET') return route.fulfill({ json: {} });
-    health.errors.push(`Unexpected API ${req.method()} ${p}`);
-    return route.fulfill({ status: 500, json: {} });
-  });
-}
-
-async function openImportReview(page, action) {
-  await page.addInitScript(() => localStorage.setItem('wardrobe:welcome:v1', 'complete'));
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Open import progress', exact: true }).click();
-  const button = page.getByRole('button', { name: action, exact: true });
-  const card = page.locator('.import-card-list').getByText('Blue shirt', { exact: true });
-  await expect(button.or(card).first()).toBeVisible();
-  if (!await button.isVisible()) await card.click();
-  await expect(button).toBeVisible();
-  return button;
-}
-
-const importJob = (stages) => ({ id: '00000000-0000-4000-8000-000000000001', status: 'active', canUseOriginal: false, metadata: { name: 'Blue shirt', part: 'upperbody', color: '#2f5d8a', tags: [] }, originalAssetUrl: stages.crop.assetUrl, modelReferenceId: 'default',
-  createdAt: '2026-11-05T09:00:00.000Z', updatedAt: '2026-11-05T09:00:00.000Z', stages });
-
 test('compare a regenerated transparent cutout during import', async ({ page }, info) => {
   const health = healthOf(page);
   const root = '/api/import/assets/00000000-0000-4000-8000-000000000001';
@@ -173,9 +93,9 @@ test('compare a regenerated transparent cutout during import', async ({ page }, 
     next: { path: `${root}/garment-2.png`, body: await png(800, 800, RUST, null) },
   };
   const job = importJob({ crop: stage('approved', { assetUrl: assets.previous.path }), garment: stage('review', { assetUrl: assets.previous.path, source: 'generated' }), modeled: stage('pending') });
-  await importRoutes(page, health, job, assets, () => {
+  await importRoutes(page, health, job, assets, { regenerate: { stage: 'garment', handle: () => {
     job.stages.garment = stage('review', { attempts: 2, assetUrl: assets.next.path, previousAssetUrl: assets.previous.path, source: 'generated' });
-  });
+  } } });
   const regenerate = await openImportReview(page, 'Create new cutout');
   const editor = page.locator('.import-editor');
   await expect(editor.locator('.image-compare')).toHaveCount(0);
@@ -207,10 +127,10 @@ test('compare a modelled photo with the saved photo it would replace, even at an
     next: { path: `${root}/modeled-1.png`, body: await png(1536, 1024, RUST) },
     garment: { path: `${root}/garment.png`, body: await png(800, 800, BLUE, null) },
   };
-  const job = { ...importJob({ crop: stage('approved', { assetUrl: assets.garment.path }), garment: stage('approved', { assetUrl: assets.garment.path }), modeled: stage('failed', { assetUrl: assets.saved.path, error: 'The first attempt failed.' }) }), modeledReplacement: true };
-  await importRoutes(page, health, job, assets, () => {
+  const job = importJob({ crop: stage('approved', { assetUrl: assets.garment.path }), garment: stage('approved', { assetUrl: assets.garment.path }), modeled: stage('failed', { assetUrl: assets.saved.path, error: 'The first attempt failed.' }) }, { modeledReplacement: true });
+  await importRoutes(page, health, job, assets, { regenerate: { stage: 'modeled', handle: () => {
     job.stages.modeled = stage('review', { assetUrl: assets.next.path, previousAssetUrl: assets.saved.path, source: 'generated', setting: 'A quiet courtyard.' });
-  });
+  } } });
   const regenerate = await openImportReview(page, 'Try again');
   const editor = page.locator('.import-editor');
   // A failed attempt has no new image yet, so there is nothing to compare.
@@ -235,29 +155,11 @@ test('a previous image that fails to load falls back to the new one alone', asyn
   const health = healthOf(page);
   const missing = '/api/import/assets/00000000-0000-4000-8000-000000000001/modeled-1.png';
   const current = '/api/import/assets/00000000-0000-4000-8000-000000000001/modeled-2.png';
-  const body = await png(1536, 1024, RUST);
-  const job = { id: '00000000-0000-4000-8000-000000000001', status: 'active', canUseOriginal: false, metadata: { name: 'Blue shirt', part: 'upperbody', color: '#2f5d8a', tags: [] }, originalAssetUrl: current, modelReferenceId: 'default',
-    createdAt: '2026-11-05T09:00:00.000Z', updatedAt: '2026-11-05T09:00:00.000Z',
-    stages: { crop: stage('approved', { assetUrl: current }), garment: stage('approved', { assetUrl: current, source: 'generated' }), modeled: stage('review', { assetUrl: current, previousAssetUrl: missing, source: 'generated', setting: 'A quiet courtyard.' }) } };
-  await page.addInitScript(() => localStorage.setItem('wardrobe:welcome:v1', 'complete'));
-  await page.route('**/api/**', async route => {
-    const req = route.request();
-    const url = new URL(req.url());
-    const p = url.pathname;
-    if (p === current) return route.fulfill({ contentType: 'image/png', body });
-    if (p === missing) return route.abort('blockedbyclient');
-    if (p === '/api/import/wardrobe') return route.fulfill({ json: [] });
-    if (p === '/api/import/config') return route.fulfill({ json: { ready: true, hasApiKey: true, hasModelReference: true, modelReferences: [{ id: 'default', label: 'Default', imageUrl: current }] } });
-    if (p === '/api/import/jobs') return route.fulfill({ json: url.searchParams.has('ids') ? { jobs: [job], missing: [] } : [job] });
-    if (p === '/api/outfits') return route.fulfill({ json: { outfits: [] } });
-    return route.fulfill({ json: {} });
-  });
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Open import progress', exact: true }).click();
-  const photo = page.getByRole('button', { name: 'Create new photo', exact: true });
-  const card = page.locator('.import-card-list').getByText('Blue shirt', { exact: true });
-  await expect(photo.or(card).first()).toBeVisible();
-  if (!await photo.isVisible()) await card.click();
+  const assets = { current: { path: current, body: await png(1536, 1024, RUST) } };
+  const job = importJob({ crop: stage('approved', { assetUrl: current }), garment: stage('approved', { assetUrl: current, source: 'generated' }), modeled: stage('review', { assetUrl: current, previousAssetUrl: missing, source: 'generated', setting: 'A quiet courtyard.' }) });
+  await importRoutes(page, health, job, assets);
+  await page.route(url => url.pathname === missing, route => route.abort('blockedbyclient'));
+  await openImportReview(page, 'Create new photo');
   await expect(page.getByRole('img', { name: 'Generated modelled look' })).toBeVisible();
   await expect(page.locator('.import-editor .image-compare')).toHaveCount(0);
   health.failedRequests = health.failedRequests.filter(item => !item.includes(missing));

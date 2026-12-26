@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
+import { healthOf } from './browser-health.mjs';
 
 // Unlike the other suites, this one uses the real local API and its image
 // delivery, with synthetic files in the isolated data directory the test
@@ -18,11 +19,7 @@ const collection = { version: 1, outfits: [{ id: 'look', name: 'An easy morning'
 test('display images are kept across visits, unchanged lists answer 304 and originals stay on the server', async ({ page, context }, info) => {
   const data = path.resolve(info.project.outputDir, 'fixture-data');
   const manifest = await readFile(path.join(data, 'outfits.json'), 'utf8').catch(() => null);
-  const health = { errors: [], failedRequests: [], httpErrors: [] };
-  page.on('pageerror', (error) => health.errors.push(error.message));
-  page.on('console', (message) => { if (message.type() === 'error') health.errors.push(message.text()); });
-  page.on('requestfailed', (request) => { if (!request.failure()?.errorText.includes('ERR_ABORTED')) health.failedRequests.push(request.url()); });
-  page.on('response', (response) => { if (response.status() >= 400) health.httpErrors.push(response.url()); });
+  const health = healthOf(page);
   try {
     await mkdir(path.join(data, 'imported'), { recursive: true });
     await mkdir(path.join(data, 'outfit-images'), { recursive: true });
