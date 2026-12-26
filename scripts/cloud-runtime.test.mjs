@@ -655,11 +655,12 @@ test("duplicate hosted image checks release both leases and share one paid reque
   const gate = new Promise(resolve => { release = resolve; });
   const entered = new Promise(resolve => { started = resolve; });
   const sharedEntered = new Promise(resolve => { sharedStarted = resolve; });
+  const logged = []; // decide() swallows logging errors, so record only what was logged under a lease.
   const run = (store, onDetached = () => {}) => store.withLease(() => withStorage(store, () => decide({
     namespace: id, env: { WARDROBE_DECISIONS_ENABLED: "1", OPENAI_API_KEY: "test-key" },
     input: "fixture", questions: [{ type: "predicate", name: "clear" }],
     beforePaidCall: async () => { await store.assertLease(); reservations++; },
-    usageLog: async () => { await store.assertLease(); },
+    usageLog: async record => { await store.assertLease(); logged.push(record.source); },
     outsideLease: callback => outsideRequestLease(store, pathname, () => { onDetached(); return callback(); }),
     fetch: async (_, init) => {
       calls++; started(); await gate;
@@ -679,6 +680,7 @@ test("duplicate hosted image checks release both leases and share one paid reque
   assert.equal(results[1].cached, true);
   assert.equal(calls, 1);
   assert.equal(reservations, 1);
+  assert.deepEqual(logged.sort(), ["provider", "provider", "shared"]);
 });
 
 for (const pathname of ["/api/outfits/discovery/rank", "/api/outfits/discovery/swaps", "/api/shopping/analyze"]) {

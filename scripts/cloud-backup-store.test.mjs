@@ -85,15 +85,19 @@ test("atomic restore rebuilds parents and exact bytes without changing derivativ
 
 test("restore validates all paths, bytes, duplicates and hierarchy before staging any uploads", async (t) => {
   const h = await harness(t);
-  const badInputs = [null, {}, [null], [{ path: `${CLOUD_ROOT}/x`, bytes: "text" }],
-    [file("same.png", png), file("same.png", png)],
-    [file("a", png), file("a/child", png)], [file("a/child", png), file("a", png)],
-    ...["/outside/file", `${CLOUD_ROOT}/../outside`, `${CLOUD_ROOT}/x/../y`, `${CLOUD_ROOT}/a\\b`, `${CLOUD_ROOT}/a\0b`,
-      CLOUD_ROOT, `${CLOUD_ROOT}/`, `${CLOUD_ROOT}//x`, `${CLOUD_ROOT}/./x`, `${CLOUD_ROOT}/x/`, "relative"].map((path) => [{ path, bytes: png }])];
+  const at = (path) => [{ path, bytes: png }];
+  const badInputs = {
+    EINVAL: [null, {}, [null], [{ path: `${CLOUD_ROOT}/x`, bytes: "text" }], [file("same.png", png), file("same.png", png)],
+      ...[CLOUD_ROOT, `${CLOUD_ROOT}/`, `${CLOUD_ROOT}//x`, `${CLOUD_ROOT}/./x`, `${CLOUD_ROOT}/x/`].map(at)],
+    EACCES: ["/outside/file", `${CLOUD_ROOT}/../outside`, `${CLOUD_ROOT}/x/../y`, `${CLOUD_ROOT}/a\\b`, `${CLOUD_ROOT}/a\0b`, "relative"].map(at),
+    ENOTDIR: [[file("a", png), file("a/child", png)], [file("a/child", png), file("a", png)]],
+  };
   await h.store.withLease(async () => {
     await h.store.writeFile(`${CLOUD_ROOT}/keep.json`, "{}");
     const before = await h.store.backupInventory();
-    for (const input of badInputs) await assert.rejects(h.store.replaceFromBackup(input));
+    for (const [code, inputs] of Object.entries(badInputs)) {
+      for (const input of inputs) await assert.rejects(h.store.replaceFromBackup(input), { code }, JSON.stringify(input));
+    }
     assert.deepEqual(await h.store.backupInventory(), before);
     assert.equal(h.blobs.size, 0);
   });
@@ -161,7 +165,7 @@ test("lease loss during backup download rejects the result and missing images fa
   };
   await assert.rejects(h.store.withLease(async () => {
     const [row] = await h.database.query("SELECT blob_url FROM wardrobe_files WHERE blob_url IS NOT NULL");
-    await h.store.readBackupBlob(row.blob_url);
+    await assert.rejects(h.store.readBackupBlob(row.blob_url), { code: "ESTALE" }, "the caller never receives unfenced bytes");
   }), { code: "ESTALE" });
 });
 

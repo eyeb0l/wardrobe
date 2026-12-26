@@ -89,19 +89,25 @@ test('cloud restore requires reviewed destination, backs it up, and preserves hi
   const result=await restoreCloud(f.repo,f.store,{snapshot:before.snapshot,apply:true,replace:true,expectDestination:review.destinationFingerprint});
   assert.ok(result.safetySnapshot);assert.equal(f.counts().replacements,1);assert.equal(JSON.parse(f.data.get('.api-usage.json')).calls,19);
   assert.equal(JSON.parse(f.data.get('library.json'))[0].name,'Changed name');
-  assert.equal((await listSnapshots(f.repo)).length,2);
+  const snapshots=await listSnapshots(f.repo);
+  assert.equal(snapshots.length,2);assert.ok(snapshots.includes(result.safetySnapshot));
+  const displaced=path.join(f.dir,'displaced');await restoreLocal(f.repo,{snapshot:result.safetySnapshot,out:displaced});
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(displaced,'library.json'),'utf8')),[{id:'new'}],'the replaced wardrobe can be recovered');
 });
 
 test('retention keeps dated history and surviving snapshots remain fully restorable',async t=>{
-  const f=await fixture(t);let old;
+  const f=await fixture(t);
   for(const date of ['2025-01-01','2025-12-10','2026-02-10','2026-04-10','2026-07-10','2026-08-10','2026-09-01','2026-09-10','2026-09-12','2026-09-13','2026-09-14','2026-09-15','2026-09-16','2026-09-17','2026-09-18']) {
     f.data.set('history.json',Buffer.from(JSON.stringify({date})));
-    const r=await exportBackup(f.repo,f.store,{now:new Date(`${date}T00:00:00Z`)});old||=r.snapshot;
+    await exportBackup(f.repo,f.store,{now:new Date(`${date}T00:00:00Z`)});
   }
-  const preview=await pruneBackups(f.repo,{now:new Date('2026-09-18T01:00:00Z')});assert.ok(preview.removedSnapshots>0);
+  const preview=await pruneBackups(f.repo,{now:new Date('2026-09-18T01:00:00Z')});assert.equal(preview.removedSnapshots,2);
   assert.equal((await listSnapshots(f.repo)).length,15);
-  await pruneBackups(f.repo,{apply:true,now:new Date('2026-09-18T01:00:00Z')});assert.equal((await listSnapshots(f.repo)).includes(old),false);
-  for(const id of await listSnapshots(f.repo))await verifyBackup(f.repo,id);
+  await pruneBackups(f.repo,{apply:true,now:new Date('2026-09-18T01:00:00Z')});
+  // The latest seven days, four weeks and six months that have a snapshot.
+  const kept=await listSnapshots(f.repo);
+  assert.deepEqual(kept.map(id=>id.slice(0,10)),['2025-12-10','2026-02-10','2026-04-10','2026-07-10','2026-08-10','2026-09-01','2026-09-12','2026-09-13','2026-09-14','2026-09-15','2026-09-16','2026-09-17','2026-09-18']);
+  for(const id of kept)await verifyBackup(f.repo,id);
   await restoreLocal(f.repo,{out:path.join(f.dir,'after-prune')});
 });
 

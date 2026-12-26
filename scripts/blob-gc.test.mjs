@@ -24,10 +24,13 @@ async function fixture(t) {
   };
   const store = createCloudStore({ database, blob }); await store.initialize();
   const image = await sharp({ create: { width: 64, height: 64, channels: 4, background: 'red' } }).png().toBuffer();
-  const file = `${CLOUD_ROOT}/image.png`;
-  await store.withLease(() => store.writeFile(file, image));
+  const file = `${CLOUD_ROOT}/imported/image.png`; // Served as /api/import/library/image.png.
+  await store.withLease(async () => {
+    await store.mkdir(`${CLOUD_ROOT}/imported`);
+    await store.writeFile(file, image);
+  });
   const original = [...objects.keys()][0];
-  const age = () => pg.query("UPDATE wardrobe_blob_gc SET first_unreferenced_at = clock_timestamp() - interval '8 days'");
+  const age = (interval = '8 days') => pg.query('UPDATE wardrobe_blob_gc SET first_unreferenced_at = clock_timestamp() - $1::interval', [interval]);
   return { pg, database, blob, objects, removed, store, file, image, original, age, other: () => createCloudStore({ database, blob }) };
 }
 
@@ -61,7 +64,9 @@ test('GC protects live originals, copies and derivatives; only deletes seven-day
   assert.equal(secondApply.unreferenced, 2, 'previously observed orphans stay counted in unreferenced');
   assert.equal(secondApply.pending, 2);
   assert.equal(secondApply.deleted, 0, 'upload age is not enough: seven days start at first orphan observation');
-  await h.age();
+  await h.age('6 days 23 hours');
+  assert.equal((await h.store.collectGarbage()).deleted, 0, 'the full seven days must pass');
+  await h.age('7 days 1 hour');
   assert.equal((await h.store.collectGarbage()).deleted, 2);
   assert.equal(h.objects.size, 4);
   for (const url of [foreign, foreignDigest, foreignHex36, foreignGlued]) {
@@ -132,15 +137,20 @@ test('failed deletion retries and its durable marker blocks republishing after l
   const h = await fixture(t);
   await h.store.withLease(() => h.store.rm(h.file)); await h.store.collectGarbage(); await h.age();
   const del = h.blob.del;
+  // The collector retries anything del throws, so check these outcomes after it returns.
+  const latePublications = [];
+  const publish = (...args) => h.pg.query(...args).then(() => latePublications.push('published'), error => latePublications.push(error.message));
   h.blob.del = async () => {
     await h.pg.query("UPDATE wardrobe_storage_lease SET expires_at = clock_timestamp() - interval '1 second'");
     await h.other().withLease(async () => {
-      await assert.rejects(h.pg.query("INSERT INTO wardrobe_files (path,kind,blob_url,size) VALUES ($1,'file',$2,1)", [h.file,h.original]), /retired Blob/);
-      await assert.rejects(h.pg.query("INSERT INTO wardrobe_image_variants (cache_key,source_blob_url,recipe,width,blob_url,size) VALUES ('late',$1,'v1',320,'https://test/late',1)",[h.original]), /retired Blob/);
+      await publish("INSERT INTO wardrobe_files (path,kind,blob_url,size) VALUES ($1,'file',$2,1)", [h.file,h.original]);
+      await publish("INSERT INTO wardrobe_image_variants (cache_key,source_blob_url,recipe,width,blob_url,size) VALUES ('late',$1,'v1',320,'https://test/late',1)",[h.original]);
     });
     throw new Error('Temporary Blob failure');
   };
   await assert.rejects(h.store.collectGarbage(), { code: 'ESTALE' });
+  assert.equal(latePublications.length, 2);
+  for (const outcome of latePublications) assert.match(outcome, /retired Blob/);
   assert.ok(h.objects.has(h.original));
   assert.equal((await h.pg.query('SELECT state FROM wardrobe_blob_gc')).rows[0].state,'deleting');
   h.blob.del = del;
