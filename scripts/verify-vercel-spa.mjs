@@ -7,27 +7,34 @@ import { promisify } from "node:util";
 
 const outputDir = path.resolve(".vercel/output");
 const html = await readFile(path.resolve("dist/index.html"), "utf8");
+assert.equal(await readFile(path.join(outputDir, "static/index.html"), "utf8"), html, "The deployed static shell must match the built HTML");
 assert(!html.includes("/src/main.jsx"), "The Vercel renderer must use built HTML");
 assert.match(html, /src="\/assets\/index-[^"]+\.js"/, "Built JavaScript is missing from the SPA HTML");
 assert.match(html, /href="\/assets\/index-[^"]+\.css"/, "Built CSS is missing from the SPA HTML");
-for (const [, asset] of html.matchAll(/(?:src|href)="(\/assets\/[^"?#]+)"/g)) {
+const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^"?#]+)"/g)].map(([, asset]) => asset);
+for (const asset of assets) {
   assert((await stat(path.join(outputDir, "static", asset))).isFile(), `Missing deployed asset: ${asset}`);
 }
 
 // The CDN must answer the app's own pages and its content-named assets itself.
 // Vercel anchors each `src`, and only routes before the filesystem check apply.
 const { routes } = JSON.parse(await readFile(path.join(outputDir, "config.json"), "utf8"));
-const early = routes.slice(0, routes.findIndex((route) => route.handle === "filesystem"));
+const filesystem = routes.findIndex((route) => route.handle === "filesystem");
+assert(filesystem >= 0, "The deployed routes must include the filesystem check");
+const early = routes.slice(0, filesystem);
 const matching = (pathname) => early.filter((route) => route.src && new RegExp(`^(?:${route.src})$`).test(pathname));
 for (const page of ["/outfits", "/shopping", "/outfits/", "/shopping/"]) {
-  assert(matching(page).some((route) => route.dest === "/index.html"), `${page} must be served as the static app shell`);
+  // Routes marked `continue` only add headers; the first other match decides the response.
+  const effective = matching(page).find((route) => route.dest || !route.continue);
+  assert(effective?.dest === "/index.html", `${page} must be served as the static app shell`);
 }
 for (const other of ["/", "/outfits/look", "/api/outfits", "/assets/index.js"]) {
   assert(!matching(other).some((route) => route.dest), `${other} must not be rewritten`);
 }
-const asset = html.match(/src="(\/assets\/index-[^"]+\.js)"/)[1];
-assert(matching(asset).some((route) => /^public, max-age=31536000, immutable$/.test(route.headers?.["cache-control"] ?? route.headers?.["Cache-Control"] ?? "")),
-  "Content-named assets must be cacheable for good");
+for (const asset of assets) {
+  assert(matching(asset).some((route) => /^public, max-age=31536000, immutable$/.test(route.headers?.["cache-control"] ?? route.headers?.["Cache-Control"] ?? "")),
+    `Content-named assets must be cacheable for good: ${asset}`);
+}
 for (const mutable of ["/", "/index.html", "/sw.js", "/manifest.webmanifest", "/icon.svg"]) {
   assert(!matching(mutable).some((route) => /immutable/.test(JSON.stringify(route.headers ?? {}))), `${mutable} must keep revalidating`);
 }
