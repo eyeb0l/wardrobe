@@ -1,13 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Cloud, CloudFog, CloudLightning, CloudRain, CloudSnow, CloudSun, MapPin, Sun } from '@phosphor-icons/react';
-import { RAIN_LABELS, RAIN_SUITABILITY, SOURCE_LABELS, WEATHER_NOTE_LENGTH, WEATHER_TEMPERATURE, normalizeWeather, weatherCondition, weatherFit } from '../shared/outfit-weather.mjs';
+import { RAIN_LABELS, RAIN_SUITABILITY, SOURCE_LABELS, WEATHER_BATCH, WEATHER_NOTE_LENGTH, WEATHER_TEMPERATURE, normalizeWeather, weatherCondition, weatherFit } from '../shared/outfit-weather.mjs';
 import { currentPosition, searchPlaces } from './weather.mjs';
 import { uiErrorMessage } from './ui-error.mjs';
 import './outfit-weather.css';
 
 const ICONS = { clear: Sun, partly: CloudSun, cloud: Cloud, fog: CloudFog, rain: CloudRain, snow: CloudSnow, storm: CloudLightning };
 export const WEATHER_DAY_LABELS = ['Today', 'Tomorrow'];
-export const WEATHER_BATCH = 6;
 
 async function post(path, body, signal) {
   const response = await fetch(path, { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });

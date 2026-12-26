@@ -6,6 +6,7 @@ export const RAIN_SUITABILITY = ['suited', 'light', 'avoid'];
 export const WEATHER_SOURCES = ['generated', 'estimated', 'edited'];
 export const WEATHER_TEMPERATURE = { min: -20, max: 45 };
 export const WEATHER_NOTE_LENGTH = 200;
+export const WEATHER_BATCH = 6;
 
 // Structured-output schema used by outfit planning and by estimates for saved
 // looks. Keep it self-contained JSON: benchmark tooling evaluates it offline.

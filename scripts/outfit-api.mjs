@@ -23,7 +23,7 @@ import { validWearDate } from "../shared/outfit-activity.mjs";
 import { assertSameOriginMutation } from "./request-guards.mjs";
 import { mapLimit } from "./map-limit.mjs";
 import { contactThumbnail, contactTiles } from "./contact-tiles.mjs";
-import { WEATHER_GUIDANCE, WEATHER_SCHEMA, normalizeWeather, weatherRecord } from "../shared/outfit-weather.mjs";
+import { WEATHER_BATCH, WEATHER_GUIDANCE, WEATHER_SCHEMA, normalizeWeather, weatherRecord } from "../shared/outfit-weather.mjs";
 import { publicModelReferences } from "./model-reference-url.mjs";
 export { contactThumbnail } from "./contact-tiles.mjs";
 import { OUTFIT_PARTS, pairKey, validateSelection } from "../shared/outfit-selection.mjs";
@@ -471,7 +471,6 @@ export function wardrobeOutfitApi(options = {}) {
   // Weather details for saved looks: an explicit, batched estimate from each
   // look's photo and piece metadata, or a manual edit. Neither overwrites
   // details added meanwhile, nor applies to a look whose pieces or photo changed.
-  const WEATHER_BATCH = 6;
   let weatherEstimate = null;
   const savedOutfit = (outfit) => ({ ...outfit, image: `${API}/images/${acceptedFilename(outfit.image)}` });
 
