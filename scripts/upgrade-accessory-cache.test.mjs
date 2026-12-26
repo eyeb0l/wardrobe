@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { PGlite } from '@electric-sql/pglite';
 import { CLOUD_ROOT, createCloudStore } from './cloud-store.mjs';
 import { parseAccessoryUpgradeArgs, upgradeAccessoryCache } from './upgrade-accessory-cache.mjs';
+import { testDatabase } from './test-helpers/cloud-fixtures.mjs';
 
 const bytes = Buffer.from('fixture original image bytes');
 const hash = createHash('sha256').update(bytes).digest('hex');
@@ -11,17 +11,8 @@ const file = `${CLOUD_ROOT}/outfit-images/one.png`;
 const cacheFile = `${CLOUD_ROOT}/outfit-accessories.json`;
 
 async function fixture(t) {
-  const pg = new PGlite();
-  t.after(() => pg.close());
   const queries = [], reads = [], blobs = new Map();
-  const database = {
-    async query(text, values = []) { queries.push(text); return (await pg.query(text, values)).rows; },
-    async transaction(statements) { return pg.transaction(async tx => {
-      const results = [];
-      for (const { text, values = [] } of statements) results.push((await tx.query(text, values)).rows);
-      return results;
-    }); },
-  };
+  const { database } = testDatabase(t, text => queries.push(text));
   const blob = {
     async put(name, value, options) {
       assert.equal(options.access, 'private');

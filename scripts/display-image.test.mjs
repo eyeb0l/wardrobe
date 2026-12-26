@@ -2,18 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
-import { PGlite } from '@electric-sql/pglite';
 import { createCloudStore, CLOUD_ROOT } from './cloud-store.mjs';
 import { displayVersions, encodeDisplayImage, sendDisplayImage, withImageVersions } from './display-image.mjs';
 import { withStorage } from './storage-fs.mjs';
 import { DISPLAY_WIDTHS, displayImageSource } from '../shared/image-variants.mjs';
+import { testDatabase } from './test-helpers/cloud-fixtures.mjs';
 
 async function fixture(t) {
-  const pg = new PGlite(); t.after(() => pg.close());
-  const database = {
-    query: async (sql, args = []) => (await pg.query(sql, args)).rows,
-    transaction: queries => pg.transaction(async tx => { for (const q of queries) await tx.query(q.text, q.values); }),
-  };
+  const { database } = testDatabase(t);
   const objects = new Map(), gets = [], puts = [];
   const blob = {
     async put(name, bytes, opts) {

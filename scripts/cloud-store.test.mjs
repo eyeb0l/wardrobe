@@ -4,39 +4,14 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm as localRm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { PGlite } from "@electric-sql/pglite";
 import { createCloudStore, CLOUD_ROOT } from "./cloud-store.mjs";
 import { withStorage, currentStorage, mkdir, readFile, writeFile, containedFiles } from "./storage-fs.mjs";
 import { publishCandidateImage } from "./outfit-storage.mjs";
+import { testBlob, testDatabase } from "./test-helpers/cloud-fixtures.mjs";
 
 async function harness(t) {
-  const pg = new PGlite();
-  t.after(() => pg.close());
-  const database = {
-    async query(text, values = []) { return (await pg.query(text, values)).rows; },
-    async transaction(statements) { return pg.transaction(async (tx) => {
-      const results = [];
-      for (const { text, values = [] } of statements) results.push((await tx.query(text, values)).rows);
-      return results;
-    }); },
-  };
-  const blobs = new Map();
-  const reads = [];
-  const blob = {
-    async put(name, bytes, options) {
-      assert.equal(options.access, "private");
-      assert.equal(options.allowOverwrite, false);
-      const url = `https://private.test/${name}`;
-      assert.ok(!blobs.has(url));
-      blobs.set(url, Buffer.from(bytes));
-      return { url };
-    },
-    async get(url, options) {
-      reads.push({ url, options });
-      const value = blobs.get(url);
-      return value ? { statusCode: 200, stream: new Response(value).body } : null;
-    },
-  };
+  const { pg, database } = testDatabase(t);
+  const { blob, blobs, reads } = testBlob();
   const store = createCloudStore({ database, blob });
   await store.initialize();
   return { pg, database, blob, blobs, reads, store, other: () => createCloudStore({ database, blob }) };

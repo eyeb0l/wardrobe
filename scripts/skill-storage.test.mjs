@@ -4,19 +4,17 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import sharp from 'sharp';
-import { PGlite } from '@electric-sql/pglite';
 import { createCloudStore, CLOUD_ROOT } from './cloud-store.mjs';
 import { skillStorage } from './skill-storage.mjs';
 import { snapshotForSkill } from './skill-snapshot.mjs';
 import { importReviewedClothes } from './import-reviewed-clothes.mjs';
 import { saveOutfitCollection } from './save-outfit-collection.mjs';
+import { testDatabase } from './test-helpers/cloud-fixtures.mjs';
 
 async function setup(t) {
   const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'wardrobe-skill-test-')));
   t.after(()=>fs.rm(root,{recursive:true,force:true}));
-  const pg=new PGlite();t.after(()=>pg.close());
-  const database={query:async(sql,args=[]) => (await pg.query(sql,args)).rows,
-    transaction: statements=>pg.transaction(async tx=>{for(const s of statements)await tx.query(s.text,s.values);})};
+  const {pg,database}=testDatabase(t);
   const objects=new Map(), reads=[];
   const blob={put:async(name,bytes,opts)=>{assert.equal(opts.access,'private');const url='https://private.test/'+name;objects.set(url,Buffer.from(bytes));return {url};},
     get:async(url,opts)=>{reads.push(url);assert.equal(opts.access,'private');return {statusCode:200,stream:new Response(objects.get(url)).body};}};

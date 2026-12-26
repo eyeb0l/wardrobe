@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PGlite } from '@electric-sql/pglite';
 import { createCloudStore, CLOUD_ROOT } from './cloud-store.mjs';
 import { managedBlob } from './blob-gc.mjs';
 import { randomUUID } from 'node:crypto';
@@ -8,13 +7,10 @@ import sharp from 'sharp';
 import { maintenance } from '../server/maintenance.mjs';
 import { withStorage } from './storage-fs.mjs';
 import { readLibrary, saveLibraryEdit, publicLibraryItem, deleteLibraryItem } from './wardrobe-library.mjs';
+import { testDatabase } from './test-helpers/cloud-fixtures.mjs';
 
 async function fixture(t) {
-  const pg = new PGlite(); t.after(() => pg.close());
-  const database = {
-    query: async (text, values = []) => (await pg.query(text, values)).rows,
-    transaction: queries => pg.transaction(async tx => { for (const q of queries) await tx.query(q.text, q.values); }),
-  };
+  const { pg, database } = testDatabase(t);
   const objects = new Map(), removed = [];
   const blob = {
     async put(name, bytes) {
