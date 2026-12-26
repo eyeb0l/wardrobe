@@ -260,7 +260,6 @@ export async function runEvaluation({ manifestPath, ledgerDir, phase, configName
     for (let blockOffset = 0; blockOffset < blocks.length; blockOffset += blocksPerBatch) {
       const batchIds = new Set(blocks.slice(blockOffset, blockOffset + blocksPerBatch));
       const block = schedule.items.filter(i => batchIds.has(i.blockId) && !ledger.attempts[i.id]);
-      if (!block.length) continue;
       // Count unique requests in parallel, but persist only after every count has
       // settled. No paid request is admitted unless the entire matched batch fits.
       const uncounted = [...new Map(block.filter(item => !counts[item.requestHash]).map(item => [item.requestHash, item])).values()];

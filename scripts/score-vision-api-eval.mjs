@@ -137,6 +137,8 @@ export function evaluateAttempt(c, attempt, gold, grade, inventory=[]) {
   result.notes=grade.notes;return result;
 }
 
+export const TASK_WEIGHTS=Object.freeze({detection:35,curation:30,shopping:20,scene:10,accessories:5});
+
 export function summary(rows) {
   const result={};
   const median=a=>a.length?a[Math.floor((a.length-1)/2)]:null;
@@ -145,11 +147,10 @@ export function summary(rows) {
     const low=r.reduce((s,x)=>s+x.costLowerUsd,0),high=r.reduce((s,x)=>s+x.costUpperUsd,0);
     const lat=r.map(x=>x.latencyMs).filter(Number.isFinite).sort((a,b)=>a-b);
     result[config]={attempts:r.length,accepted,pending,acceptanceRate:pending?null:accepted/r.length,costLowerUsd:low,costUpperUsd:high,costPerAcceptableLowerUsd:pending||!accepted?null:low/accepted,costPerAcceptableUpperUsd:pending||!accepted?null:high/accepted,medianLatencyMs:median(lat),p95LatencyMs:lat.length?lat[Math.ceil(.95*lat.length)-1]:null,tasks:{}};
-    const weights={detection:35,curation:30,shopping:20,scene:10,accessories:5};
     for(const task of [...new Set(r.map(x=>x.task))]){const t=r.filter(x=>x.task===task);result[config].tasks[task]={attempts:t.length,accepted:t.filter(x=>x.accepted===true).length,pending:t.filter(x=>x.accepted===null).length,meanQuality:t.some(x=>x.quality===null)?null:t.reduce((s,x)=>s+x.quality,0)/t.length};}
     const tasks=Object.entries(result[config].tasks);
-    result[config].weightedQuality=pending?null:tasks.reduce((s,[k,t])=>s+weights[k]*t.meanQuality,0)/tasks.reduce((s,[k])=>s+weights[k],0);
-    result[config].weightedAcceptance=pending?null:tasks.reduce((s,[k,t])=>s+weights[k]*t.accepted/t.attempts,0)/tasks.reduce((s,[k])=>s+weights[k],0);
+    result[config].weightedQuality=pending?null:tasks.reduce((s,[k,t])=>s+TASK_WEIGHTS[k]*t.meanQuality,0)/tasks.reduce((s,[k])=>s+TASK_WEIGHTS[k],0);
+    result[config].weightedAcceptance=pending?null:tasks.reduce((s,[k,t])=>s+TASK_WEIGHTS[k]*t.accepted/t.attempts,0)/tasks.reduce((s,[k])=>s+TASK_WEIGHTS[k],0);
   }
   return result;
 }

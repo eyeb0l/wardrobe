@@ -66,7 +66,6 @@ test("environment variables named in docs and .env.example are read by code", sk
   const code = source.map(read).join("\n");
   const named = new Set();
   for (const file of [...markdown, ".env.example"]) for (const [name] of read(file).matchAll(/\b(?:WARDROBE|OPENAI)_[A-Z0-9_]*[A-Z0-9]\b/g)) named.add(name);
-  // Names that code builds dynamically rather than spelling out.
   const read_ = (name) => new RegExp(`\\b${name}\\b`).test(code);
   assert.deepEqual([...named].filter((name) => !read_(name)).sort(), []);
 });

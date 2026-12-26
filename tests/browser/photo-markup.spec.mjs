@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
-import { writeFile } from 'node:fs/promises';
 import sharp from 'sharp';
+import { finish, healthOf } from './browser-health.mjs';
+import { importJob, importRoutes, openImportReview, openOutfitReview, stage } from './review-fixtures.mjs';
 
 const svg = (w, h, fill) => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="#c9c4bb"/><rect x="${w * .35}" y="${h * .2}" width="${w * .3}" height="${h * .6}" fill="${fill}"/></svg>`);
 const toUrl = async (w, h, fill) => `data:image/png;base64,${(await sharp(svg(w, h, fill)).png().toBuffer()).toString('base64')}`;
@@ -9,15 +10,6 @@ const replaced = await toUrl(1024, 1024, '#7a3b2e');
 const wide = await toUrl(1536, 1024, '#2f5d8a');
 const wideAsset = '/api/import/assets/00000000-0000-4000-8000-000000000001/modeled-1.png';
 const pngBytes = url => Buffer.from(url.split(',')[1], 'base64');
-
-function healthOf(page) {
-  const health = { errors: [], failedRequests: [], httpErrors: [] };
-  page.on('pageerror', e => health.errors.push(e.message));
-  page.on('console', m => { if (m.type() === 'error') health.errors.push(m.text()); });
-  page.on('requestfailed', r => { if (!r.failure()?.errorText.includes('ERR_ABORTED')) health.failedRequests.push(r.url()); });
-  page.on('response', r => { if (r.status() >= 400) health.httpErrors.push(r.url()); });
-  return health;
-}
 
 const marker = page => page.getByRole('dialog', { name: 'Mark what to change', exact: true });
 async function draw(page) {
@@ -49,7 +41,6 @@ async function surfaceFits(page) {
   expect(surface.x + surface.width).toBeLessThanOrEqual(viewport.width);
   expect(surface.y + surface.height).toBeLessThanOrEqual(done.y);
   expect(done.y + done.height).toBeLessThanOrEqual(viewport.height);
-  return surface;
 }
 
 async function marksMatch(dataUrl, width, height) {
@@ -66,36 +57,10 @@ async function marksMatch(dataUrl, width, height) {
 
 test('mark an outfit photo, require a description and send the marks with the retry', async ({ page }, info) => {
   const health = healthOf(page);
-  const garments = ['Blue shirt', 'Grey trousers'].map((name, i) => ({ id: `g${i}`, name, part: i ? 'lowerbody' : 'upperbody', image: square, modeledImage: square, color: '#2f5d8a', tags: [] }));
-  const outfit = { id: 'look-one', name: 'Linen lunch', occasion: ['casual'], garmentIds: ['g0', 'g1'], status: 'review', source: 'generated', attempts: 1, image: square, reason: 'Clean and calm.', setting: 'A quiet courtyard.' };
-  const job = { id: '00000000-0000-4000-8000-0000000000aa', count: 1, status: 'review', outfits: [outfit], createdAt: '2026-11-05T09:00:00.000Z', updatedAt: '2026-11-05T09:00:00.000Z' };
   const retries = [];
-  await page.addInitScript(() => localStorage.setItem('wardrobe:welcome:v1', 'complete'));
-  await page.route('**/api/**', async route => {
-    const req = route.request();
-    const p = new URL(req.url()).pathname;
-    if (p === '/api/import/wardrobe') return route.fulfill({ json: garments });
-    if (p === '/api/import/config') return route.fulfill({ json: { ready: true, hasApiKey: true, hasModelReference: true, modelReferences: [{ id: 'default', label: 'Default', imageUrl: square }] } });
-    if (p === '/api/import/jobs') return route.fulfill({ json: [] });
-    if (p === '/api/outfits/config') return route.fulfill({ json: { ready: true, hasApiKey: true, hasModelReference: true, modelReferences: [{ id: 'default', label: 'Default', imageUrl: square }], maxCount: 6 } });
-    if (p === '/api/outfits/jobs') return route.fulfill({ json: { jobs: [job] } });
-    if (p === `/api/outfits/jobs/${job.id}`) return route.fulfill({ json: job });
-    if (p === `/api/outfits/jobs/${job.id}/outfits/look-one/retry`) {
-      retries.push(req.postDataJSON());
-      Object.assign(outfit, { image: replaced, attempts: 2 });
-      return route.fulfill({ status: 202, json: job });
-    }
-    if (p === '/api/outfits') return route.fulfill({ json: { outfits: [] } });
-    if (req.method() === 'GET') return route.fulfill({ json: {} });
-    health.errors.push(`Unexpected API ${req.method()} ${p}`);
-    return route.fulfill({ status: 500, json: {} });
+  const dialog = await openOutfitReview(page, health, square, {
+    onRetry: (outfit, req) => { retries.push(req.postDataJSON()); Object.assign(outfit, { image: replaced, attempts: 2 }); },
   });
-  await page.goto('/outfits');
-  const open = page.getByRole('button', { name: /Review outfits/ });
-  await expect(open).toBeVisible();
-  await open.click();
-  const dialog = page.getByRole('dialog', { name: '1 outfit idea', exact: true });
-  await expect(dialog.getByRole('heading', { name: 'Linen lunch' })).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Mark what to change', exact: true })).toHaveCount(1);
 
   await expect(dialog.getByRole('button', { name: 'Regenerate photo', exact: true })).toBeEnabled();
@@ -143,45 +108,21 @@ test('mark an outfit photo, require a description and send the marks with the re
   await expect(dialog.getByRole('button', { name: 'Mark what to change', exact: true })).toBeVisible();
   await expect(dialog.getByRole('img', { name: 'Your marks on this photo' })).toHaveCount(0);
 
-  await expect(page.locator('vite-error-overlay')).toHaveCount(0);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await writeFile(info.outputPath('browser-health.json'), JSON.stringify(health, null, 2));
-  expect(health).toEqual({ errors: [], failedRequests: [], httpErrors: [] });
+  await finish(page, info, health);
 });
 
 test('mark a modelled photo during import and send the marks with the regeneration', async ({ page }, info) => {
   const health = healthOf(page);
-  const stage = (status, extra = {}) => ({ status, decision: null, attempts: 1, assetUrl: null, error: null, prompt: null, ...extra });
-  const job = { id: '00000000-0000-4000-8000-000000000001', status: 'active', canUseOriginal: false, metadata: { name: 'Blue shirt', part: 'upperbody', color: '#2f5d8a', tags: [] }, originalAssetUrl: wide, modelReferenceId: 'default',
-    createdAt: '2026-11-05T09:00:00.000Z', updatedAt: '2026-11-05T09:00:00.000Z',
-    stages: { crop: stage('approved', { assetUrl: wide }), garment: stage('approved', { assetUrl: wide, source: 'generated' }), modeled: stage('review', { assetUrl: wideAsset, source: 'generated', setting: 'A quiet courtyard.' }) } };
+  const job = importJob({ crop: stage('approved', { assetUrl: wide }), garment: stage('approved', { assetUrl: wide, source: 'generated' }), modeled: stage('review', { assetUrl: wideAsset, source: 'generated', setting: 'A quiet courtyard.' }) });
   const regenerations = [];
-  await page.addInitScript(() => localStorage.setItem('wardrobe:welcome:v1', 'complete'));
-  await page.route('**/api/**', async route => {
-    const req = route.request();
-    const url = new URL(req.url());
-    const p = url.pathname;
-    if (p === wideAsset) return route.fulfill({ contentType: 'image/png', body: pngBytes(wide) });
-    if (p === '/api/import/wardrobe') return route.fulfill({ json: [] });
-    if (p === '/api/import/config') return route.fulfill({ json: { ready: true, hasApiKey: true, hasModelReference: true, modelReferences: [{ id: 'default', label: 'Default', imageUrl: square }] } });
-    if (p === '/api/import/jobs') return route.fulfill({ json: url.searchParams.has('ids') ? { jobs: [job], missing: [] } : [job] });
-    if (p === `/api/import/jobs/${job.id}/stages/modeled/regenerate`) {
+  await importRoutes(page, health, job, { wide: { path: wideAsset, body: pngBytes(wide) } }, {
+    referenceUrl: square,
+    regenerate: { stage: 'modeled', handle: req => {
       regenerations.push(req.postDataJSON());
       job.stages.modeled = stage('queued', { assetUrl: wideAsset, source: 'generated' });
-      return route.fulfill({ status: 202, json: job });
-    }
-    if (p === '/api/outfits') return route.fulfill({ json: { outfits: [] } });
-    if (req.method() === 'GET') return route.fulfill({ json: {} });
-    health.errors.push(`Unexpected API ${req.method()} ${p}`);
-    return route.fulfill({ status: 500, json: {} });
+    } },
   });
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Open import progress', exact: true }).click();
-  const mark = page.getByRole('button', { name: 'Mark what to change', exact: true });
-  const card = page.locator('.import-card-list').getByText('Blue shirt', { exact: true });
-  await expect(mark.or(card).first()).toBeVisible();
-  if (!await mark.isVisible()) await card.click();
-  await expect(mark).toBeVisible();
+  const mark = await openImportReview(page, 'Mark what to change');
   await expect(mark).toHaveCount(1);
   await mark.click();
   await surfaceFits(page);
@@ -200,8 +141,5 @@ test('mark a modelled photo during import and send the marks with the regenerati
   expect(regenerations[0]).toMatchObject({ prompt: 'Remove the invented zip.', modelReferenceId: 'default', baseImage: wideAsset });
   await marksMatch(regenerations[0].markup, 1536, 1024);
 
-  await expect(page.locator('vite-error-overlay')).toHaveCount(0);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await writeFile(info.outputPath('browser-health.json'), JSON.stringify(health, null, 2));
-  expect(health).toEqual({ errors: [], failedRequests: [], httpErrors: [] });
+  await finish(page, info, health);
 });

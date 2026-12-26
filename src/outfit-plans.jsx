@@ -5,8 +5,6 @@ import { planAvailability } from '../shared/outfit-plans.mjs';
 import { weatherFit } from '../shared/outfit-weather.mjs';
 import { WeatherFitLine } from './outfit-weather.jsx';
 
-export { usePlanningDays } from './planning-days.mjs';
-
 function Availability({ outfit, itemsById, unavailable }) {
   const { missing, laundry } = planAvailability(outfit, itemsById);
   return <p className={`outfit-small ${missing.length || laundry.length ? 'outfit-plan-warning' : ''}`} role="status">{unavailable || (missing.length ? `Unavailable: ${missing.join(' · ')}. Choose another look or change a piece.` : laundry.length ? `In laundry: ${laundry.join(' · ')}. Mark these ready when they are available.` : 'All pieces are ready.')}</p>;

@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -8,8 +7,8 @@ import { withStorage } from './storage-fs.mjs';
 import { apiTelemetry, garmentTelemetry, generationAttempt, manualTelemetry, readTelemetry, summarizeTelemetry } from './generation-telemetry.mjs';
 
 async function fixture(t) {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'wardrobe-telemetry-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wardrobe-telemetry-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
   return dir;
 }
 const garment = garmentTelemetry({ id: 'body1', part: 'wholebody_up', name: 'Black bodysuit' });

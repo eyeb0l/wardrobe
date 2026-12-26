@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { rankBatchedDiscovery, rankDiscovery, promoteDiscoveryBatch, maximumBatchedDiscoveryCalls, maximumDiscoveryCalls } from "./discovery-ranking.mjs";
+import { rankBatchedDiscovery, rankDiscovery, promoteDiscoveryBatch, maximumBatchedDiscoveryCalls } from "./discovery-ranking.mjs";
 import { orderDiscovery } from "../shared/outfit-discovery.mjs";
 
 const row = (id, match = .9, evidence = "sufficient") => ({ id, match, evidence, statement: .5, confidence: .8 });
@@ -17,7 +17,7 @@ test("absolute discovery judges every candidate alone and aggregates evidence, u
   assert.deepEqual(result.rankings.map(item => item.id), [...pool].map(item => item.id).sort((a, b) => a.localeCompare(b)));
   assert.equal(orderDiscovery(result.rankings)[0].id, "piece-13");
   assert.equal(result.unknownCount, 1); assert.equal(result.inputTokens, 140); assert.equal(result.cached, false);
-  assert.equal(result.scoringMethod, "absolute"); assert.equal(maximumDiscoveryCalls(14), 14);
+  assert.equal(result.scoringMethod, "absolute"); assert.equal(result.candidateRequests, 14);
 });
 
 test("empty absolute discovery does no work and missing usage remains unknown", async () => {

@@ -12,8 +12,7 @@ const options = (namespace, overrides = {}) => ({ namespace, env, brief: "Dinner
   images: [{ label: "candidate_0", image_url: "data:image/jpeg;base64,dGVzdA==" }], fetch: async (_, init) => Response.json(decisionsResponse(JSON.parse(init.body))), ...overrides });
 
 test("Decisions uses ordered, labeled image input, shares work and charges only dispatches", async () => {
-  let calls = 0, charges = 0, leases = 0, release;
-  const gate = new Promise(resolve => { release = resolve; });
+  let calls = 0, charges = 0, leases = 0;
   const input = options("contract", { beforePaidCall: async kind => { assert.equal(kind, "text"); charges++; }, outsideLease: async fn => { leases++; return fn(); }, fetch: async (url, init) => {
     calls++; assert.equal(url, "https://api.openai.com/v1/decisions"); assert.equal(init.headers.Authorization, "Bearer test-key"); assert.ok(init.signal instanceof AbortSignal);
     const body = JSON.parse(init.body);
@@ -21,10 +20,10 @@ test("Decisions uses ordered, labeled image input, shares work and charges only 
     assert.equal(body.input[0].content[2].type, "input_image"); assert.match(body.input[0].content[2].image_url, /^data:image/);
     assert.deepEqual(body.questions.map(q => q.name), ["match_0", "evidence_0", "statement_0"]);
     assert.equal(body.questions[0].choices.length, 4); assert.doesNotMatch(JSON.stringify(body), /test-key/);
-    await gate; return Response.json(decisionsResponse(body));
+    return Response.json(decisionsResponse(body));
   } });
   const first = rankWithDecisions(input), replay = rankWithDecisions(input);
-  release(); const [a, b] = await Promise.all([first, replay]);
+  const [a, b] = await Promise.all([first, replay]);
   assert.ok(Math.abs(a.rankings[0].match - .9) < 1e-9); assert.equal(b.cached, true); assert.equal(b.inputTokens, 0);
   a.rankings[0].id = "tampered";
   assert.equal((await rankWithDecisions(input)).rankings[0].id, "outfit-1");

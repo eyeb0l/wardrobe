@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { mkdir, readFile, readdir } from "./storage-fs.mjs";
 import { atomicJson } from "./outfit-storage.mjs";
@@ -130,5 +129,3 @@ export function summarizeDecisionUsage(records, pricing = null) {
       estimatedUpperUsd: costs.reduce((sum, cost) => sum + (cost?.upperUsd ?? 0), 0), knownCalls: costs.filter(Boolean).length,
       unknownCalls: costs.filter(cost => !cost).length, complete: costs.every(Boolean), actualBilledUsd: null } };
 }
-
-export const newDecisionUsageId = () => randomUUID();

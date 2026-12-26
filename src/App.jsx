@@ -37,7 +37,7 @@ const TYPE_MAP = Object.fromEntries(TYPES.map((type) => [type.id, type]));
 
 
 function rgbToHex(red, green, blue) {
-  return `#${[red, green, blue].map((value) => Math.max(0, Math.min(255, value)).toString(16).padStart(2, "0")).join("")}`;
+  return `#${[red, green, blue].map((value) => value.toString(16).padStart(2, "0")).join("")}`;
 }
 
 function colorDistance(first, second) {
@@ -53,7 +53,6 @@ function extractPalette(image) {
   canvas.width = 72;
   canvas.height = 72;
   const context = canvas.getContext("2d", { willReadFrequently: true });
-  context.clearRect(0, 0, canvas.width, canvas.height);
   context.drawImage(image, 0, 0, canvas.width, canvas.height);
 
   const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
@@ -351,21 +350,15 @@ function ItemViewer({ item, onClose, onSave, onDelete, onRegenerate, onStyle, on
 
   const isDirty = useMemo(() => {
     const normalizedTags = (tags) => tags.map((tag) => tag.trim()).filter(Boolean);
-    return JSON.stringify({
-      name: draft.name.trim(),
-      part: draft.part,
-      color: draft.color?.toLowerCase() || null,
-      secondaryColor: draft.secondaryColor?.toLowerCase() || null,
-      tags: normalizedTags(draft.tags),
-      availability: draft.availability,
-    }) !== JSON.stringify({
-      name: (item.name || "").trim(),
-      part: item.part,
-      color: item.color?.toLowerCase() || null,
-      secondaryColor: item.secondaryColor?.toLowerCase() || null,
-      tags: normalizedTags(item.tags || []),
-      availability: garmentAvailability(item),
-    }) || !sameCare(draft.care, item.care);
+    const comparable = (value) => JSON.stringify({
+      name: (value.name || "").trim(),
+      part: value.part,
+      color: value.color?.toLowerCase() || null,
+      secondaryColor: value.secondaryColor?.toLowerCase() || null,
+      tags: normalizedTags(value.tags || []),
+      availability: garmentAvailability(value),
+    });
+    return comparable(draft) !== comparable(item) || !sameCare(draft.care, item.care);
   }, [draft, item]);
 
   const nudgeUnsaved = useCallback(() => {
@@ -424,14 +417,6 @@ function ItemViewer({ item, onClose, onSave, onDelete, onRegenerate, onStyle, on
       return saved;
     },
   }), [wearActions, item.id, revision]);
-
-  const cancelEditing = () => {
-    setDraft(itemDraft(item));
-    setSampling(null);
-    setSampleFeedback("");
-    setSampleStatus("");
-    onClose();
-  };
 
   const saveEditing = async () => {
     if (saving || careScanning || !revision) return;
@@ -577,7 +562,7 @@ function ItemViewer({ item, onClose, onSave, onDelete, onRegenerate, onStyle, on
             <Trash size={15} weight="regular" aria-hidden="true" /> Delete
           </button>
           <span className="action-spacer" />
-          <button className="secondary-button" type="button" onClick={cancelEditing}>{isDirty ? "Discard changes" : "Close"}</button>
+          <button className="secondary-button" type="button" onClick={onClose}>{isDirty ? "Discard changes" : "Close"}</button>
           <button className="primary-button" type="button" disabled={saving || careScanning || missingRevision} onClick={saveEditing}>
             <Check size={15} weight="bold" aria-hidden="true" /> {saving ? "Saving…" : "Save"}
           </button>
@@ -642,23 +627,24 @@ export function App() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  const navigate = (event, path) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
-    event.preventDefault();
+  const goTo = useCallback((path) => {
     if (window.location.pathname !== path) window.history.pushState({}, "", path);
     setSelectedId(null);
     setRoute(path);
     window.scrollTo(0, 0);
+  }, []);
+
+  const navigate = (event, path) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    event.preventDefault();
+    goTo(path);
   };
 
   // Shopping hands a bought piece to the Wardrobe import, which mounts on "/".
   const importPurchase = useCallback((request) => {
     setPurchaseRequest({ ...request, id: crypto.randomUUID() });
-    if (window.location.pathname !== "/") window.history.pushState({}, "", "/");
-    setSelectedId(null);
-    setRoute("/");
-    window.scrollTo(0, 0);
-  }, []);
+    goTo("/");
+  }, [goTo]);
   const purchaseHandled = useCallback(() => setPurchaseRequest(null), []);
   const regenerationHandled = useCallback((handled) => {
     setRegenerationRequest((current) => (!handled || current === handled ? null : current));
@@ -706,8 +692,7 @@ export function App() {
   const openRediscoveredLook = (outfitId, date) => {
     setWornLookSource(null);
     setOutfitRequest({ type: date ? "plan" : "open", outfitId, date, revision: collection.plansRevision });
-    setSelectedId(null);
-    window.history.pushState({}, "", "/outfits"); setRoute("/outfits"); window.scrollTo(0, 0);
+    goTo("/outfits");
   };
 
   const selectedItem = items.find((item) => item.id === selectedId) || null;
@@ -899,7 +884,7 @@ export function App() {
       {(outfitsOpened || route === "/outfits") ? (
         <div hidden={route !== "/outfits"}>
           <Suspense fallback={<p className="status" role="status">Loading Outfits</p>}>
-            <OutfitView collection={collection} items={items} wardrobeLoading={loading} wardrobeError={wardrobeReadError} onRefreshWardrobe={refreshWardrobe} onAvailabilityChange={changeAvailability} availabilityBusy={availabilityBusy || garmentWearBusy} active={route === "/outfits"} generationRequest={outfitRequest} onGenerationHandled={() => setOutfitRequest(null)} />
+            <OutfitView collection={collection} items={items} itemsById={itemsById} wardrobeLoading={loading} wardrobeError={wardrobeReadError} onRefreshWardrobe={refreshWardrobe} onAvailabilityChange={changeAvailability} availabilityBusy={availabilityBusy || garmentWearBusy} active={route === "/outfits"} generationRequest={outfitRequest} onGenerationHandled={() => setOutfitRequest(null)} />
           </Suspense>
         </div>
       ) : null}
@@ -981,19 +966,7 @@ export function App() {
       </main>
 
       {wornLookSource ? <WornLook key={wornLookSource.id} source={wornLookSource} entry={collection.garmentWears.find(entry => entry.id === wornLookSource.id)} itemsById={itemsById} outfits={collection.outfits} busy={wearActions.busy} unavailable={rediscoveryUnavailable} onRefresh={refreshRediscovery} onSave={saveWornLook} onOpen={id => openRediscoveredLook(id)} onClose={() => setWornLookSource(null)} /> : null}
-      {selectedItem && <ItemViewer key={selectedItem.id} item={selectedItem} wearActions={wearActions} onRefreshWardrobe={refreshWardrobe} rediscovery={{ itemsById, outfits: collection.outfits, garmentWears: collection.garmentWears, days: planningDays, unavailable: rediscoveryUnavailable, onRefresh: refreshRediscovery, onOpen: id => openRediscoveredLook(id), onPlan: openRediscoveredLook, busy: availabilityBusy }} onClose={() => setSelectedId(null)} onSave={saveItem} onDelete={deleteItem} onRegenerate={(item) => { setSelectedId(null); setRegenerationRequest({ id: item.id, requestId: crypto.randomUUID() }); }} onStyle={(item) => {
-        setOutfitRequest({ garmentId: item.id });
-        setSelectedId(null);
-        window.history.pushState({}, "", "/outfits");
-        setRoute("/outfits");
-        window.scrollTo(0, 0);
-      }} onViewOutfits={(item) => {
-        setOutfitRequest({ type: "filter", garmentId: item.id });
-        setSelectedId(null);
-        window.history.pushState({}, "", "/outfits");
-        setRoute("/outfits");
-        window.scrollTo(0, 0);
-      }} />}
+      {selectedItem && <ItemViewer key={selectedItem.id} item={selectedItem} wearActions={wearActions} onRefreshWardrobe={refreshWardrobe} rediscovery={{ itemsById, outfits: collection.outfits, garmentWears: collection.garmentWears, days: planningDays, unavailable: rediscoveryUnavailable, onRefresh: refreshRediscovery, onOpen: id => openRediscoveredLook(id), onPlan: openRediscoveredLook, busy: availabilityBusy }} onClose={() => setSelectedId(null)} onSave={saveItem} onDelete={deleteItem} onRegenerate={(item) => { setSelectedId(null); setRegenerationRequest({ id: item.id, requestId: crypto.randomUUID() }); }} onStyle={(item) => { setOutfitRequest({ garmentId: item.id }); goTo("/outfits"); }} onViewOutfits={(item) => { setOutfitRequest({ type: "filter", garmentId: item.id }); goTo("/outfits"); }} />}
       <WardrobeImportFlow traySlot={importSlot} externalConfig={sharedImportConfig} regenerationRequest={regenerationRequest} onRegenerationHandled={regenerationHandled} purchaseRequest={purchaseRequest} onPurchaseHandled={purchaseHandled} onGarmentApproved={addImportedItem} onModeledApproved={attachImportedModeledImage} onOpenSetup={() => setSetupRequested(value => value + 1)} />
       </>}
     </div>

@@ -9,6 +9,7 @@ import { extractWebsiteProduct, fetchWebsiteResource, importWebsiteProduct, isPu
 const url = "https://shop.example/products/shirt";
 const ld = value => `<script type="application/ld+json">${JSON.stringify(value)}</script>`;
 const product = { "@type": "Product", name: "Blue & cream shirt", image: "/shirt.png", brand: { name: "Example" }, material: "Linen", color: "Blue", category: "Shirts", sku: "SKU-1", description: "<p>A linen shirt.</p>" };
+const png = await sharp({ create: { width: 80, height: 120, channels: 4, background: "#333333" } }).png().toBuffer();
 
 test("extracts JSON-LD graph product details, image objects and relative URLs", () => {
   const result = extractWebsiteProduct(ld({ "@graph": [{ "@type": "Organization", name: "Shop" }, { ...product, image: [{ "@type": "ImageObject", contentUrl: "//cdn.example/shirt.png" }] }] }), url);
@@ -35,7 +36,6 @@ test("resolves referenced JSON-LD image objects across graph nodes and script bl
 });
 
 test("downloads a referenced image object without social metadata", async () => {
-  const png = await sharp({ create: { width: 80, height: 120, channels: 4, background: "#333333" } }).png().toBuffer();
   const html = ld({ "@graph": [
     { ...product, image: { "@id": "#primary-image" } },
     { "@type": "ImageObject", "@id": "#primary-image", contentUrl: "/full-size.png" },
@@ -110,7 +110,6 @@ test("relative product and canonical URLs use the same document base for primary
 });
 
 test("import downloads a base-relative image and still rejects private-network bases", async () => {
-  const png = await sharp({ create: { width: 80, height: 120, channels: 4, background: "#333333" } }).png().toBuffer();
   for (const base of ["https://cdn.example/catalog/", "http://127.0.0.1/private/"]) {
     const calls = [];
     const imported = importWebsiteProduct(url, { fetchResource: async (value, options) => {
@@ -336,7 +335,6 @@ test("repeated social images are ordered, deduplicated and bounded per metadata 
 });
 
 test("import tries later repeated social images after private, unavailable or corrupt photos", async () => {
-  const png = await sharp({ create: { width: 80, height: 120, channels: 4, background: "#333333" } }).png().toBuffer();
   for (const key of ["og:image", "twitter:image", "twitter:image:src"]) {
     for (const first of ["http://127.0.0.1/private.png", "/missing.png", "/corrupt.png"]) {
       const html = `<meta property="og:title" content="Actual product"><meta name="${key}" content="${first}"><meta name="${key}" content="/valid.png">`;
@@ -355,7 +353,6 @@ test("import tries later repeated social images after private, unavailable or co
 });
 
 test("import tries duplicate-record images after the richest record fails, retaining its metadata", async () => {
-  const png = await sharp({ create: { width: 80, height: 120, channels: 4, background: "#333333" } }).png().toBuffer();
   const html = ld([
     { ...product, url, image: ["/missing.png", "/corrupt.png", "/unavailable.png"] },
     { "@type": "Product", url, name: product.name, image: ["/missing.png", "/alternate.png"] },
@@ -412,7 +409,6 @@ test("social fallbacks do not reintroduce a conflicting variant image when the s
 });
 
 test("import falls back to social images after private, unavailable and undecodable structured images", async () => {
-  const png = await sharp({ create: { width: 80, height: 120, channels: 4, background: "#333333" } }).png().toBuffer();
   const html = ld({ ...product, image: ["http://127.0.0.1/private.png", "/missing.png", "/corrupt.png"] })
     + '<meta property="og:image" content="/social.png"><meta name="twitter:image" content="/twitter.png">';
   const calls = [];
@@ -486,11 +482,10 @@ test("bounds downloads and decompression and reports blocked/invalid/timed-out r
 });
 
 test("downloads a decodable product image with bounded fallback and retains provenance", async () => {
-  const image = await sharp({ create: { width: 80, height: 120, channels: 4, background: "#333333" } }).png().toBuffer();
   const calls = [];
   const result = await importWebsiteProduct(url, { fetchResource: async (value, options) => {
     calls.push({ value, options });
-    return { url: value, bytes: options.kind === "page" ? Buffer.from(ld({ ...product, image: ["/bad.png", "/shirt.png"] })) : value.endsWith("bad.png") ? Buffer.from("invalid image") : image };
+    return { url: value, bytes: options.kind === "page" ? Buffer.from(ld({ ...product, image: ["/bad.png", "/shirt.png"] })) : value.endsWith("bad.png") ? Buffer.from("invalid image") : png };
   } });
   assert.equal(calls.length, 3);
   assert.equal(result.source.imageUrl, "https://shop.example/shirt.png");

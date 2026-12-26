@@ -27,8 +27,7 @@ export async function atomicJson(file, value, options) {
   return atomicFile(file, `${JSON.stringify(value, null, 2)}\n`, options);
 }
 
-// Replaces the file (or a symlink at its path) without writing through it, so
-// a reader sees either the previous contents or the complete new contents.
+// The default rename path replaces the destination (including symlinks) atomically; copyFallback writes through via copyFile.
 export async function atomicFile(file, contents, { mode, copyFallback = false } = {}) {
   if (currentStorage()?.atomicWrites) return writeFile(file, contents);
   const temporary = temporarySibling(file);
@@ -42,17 +41,23 @@ export async function atomicFile(file, contents, { mode, copyFallback = false } 
   } finally { await rm(temporary, { force: true }); }
 }
 
+async function linkExclusive(source, file, bytes) {
+  try { await link(source, file); }
+  catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    if (!(await lstat(file)).isFile() || !Buffer.from(bytes).equals(await readFile(file))) {
+      throw Object.assign(new Error(`The outfit image ${path.basename(file)} already exists with different contents. Preserve it and use a new image filename.`), { status: 409 });
+    }
+  }
+}
+
 // A complete image becomes visible in one no-clobber operation. If a prior
 // attempt already published it, success requires the exact same file bytes.
 export async function publishImage(file, bytes) {
   const temporary = temporarySibling(file);
   try {
     await writeFile(temporary, bytes, { flag: "wx" });
-    try { await link(temporary, file); }
-    catch (error) {
-      if (error.code !== "EEXIST") throw error;
-      if (!(await lstat(file)).isFile() || !Buffer.from(bytes).equals(await readFile(file))) throw Object.assign(new Error(`The outfit image ${path.basename(file)} already exists with different contents. Preserve it and use a new image filename.`), { status: 409 });
-    }
+    await linkExclusive(temporary, file, bytes);
   } finally { await rm(temporary, { force: true }); }
 }
 
@@ -65,13 +70,7 @@ export async function publishCandidateImage(source, file, validatedBytes) {
   if (!store?.imageIdentity) return publishImage(file, validatedBytes);
   await store.assertLease();
   await store.imageIdentity(source);
-  try { await link(source, file); }
-  catch (error) {
-    if (error.code !== "EEXIST") throw error;
-    if (!(await lstat(file)).isFile() || !Buffer.from(validatedBytes).equals(await readFile(file))) {
-      throw Object.assign(new Error(`The outfit image ${path.basename(file)} already exists with different contents. Preserve it and use a new image filename.`), { status: 409 });
-    }
-  }
+  await linkExclusive(source, file, validatedBytes);
 }
 
 export function acceptedFilename(image) {

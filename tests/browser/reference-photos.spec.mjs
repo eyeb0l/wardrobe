@@ -65,11 +65,12 @@ test('reference photos can be added, compared, replaced and extended from Setup 
   await expect(references.getByRole('status')).toHaveText('Default reference replaced. New imports and outfits will use this photo.');
   expect(close(await pixel(join(data, 'model-reference.png')), [0x33, 0x66, 0xaa])).toBe(true);
   await expect(thumbnail).not.toHaveAttribute('src', firstSource);
-  await expect.poll(async () => close(await thumbnail.evaluate(image => {
+  const expectThumbnailColour = (expected, message) => expect.poll(async () => close(await thumbnail.evaluate(image => {
     const canvas = Object.assign(document.createElement('canvas'), { width: 1, height: 1 });
     canvas.getContext('2d').drawImage(image, 0, 0, 1, 1);
     return [...canvas.getContext('2d').getImageData(0, 0, 1, 1).data.slice(0, 3)];
-  }), [0x33, 0x66, 0xaa]), { message: 'the open page shows the new photo, not a cached copy' }).toBe(true);
+  }), expected), { message }).toBe(true);
+  await expectThumbnailColour([0x33, 0x66, 0xaa], 'the open page shows the new photo, not a cached copy');
 
   // Another device replaces the photo while this dialog is open: the save is
   // refused, the current photo is shown, and a fresh confirmation succeeds.
@@ -83,11 +84,7 @@ test('reference photos can be added, compared, replaced and extended from Setup 
     color: 'rgb(110, 48, 46)',
     fontSize: '14px',
   });
-  await expect.poll(async () => close(await thumbnail.evaluate(image => {
-    const canvas = Object.assign(document.createElement('canvas'), { width: 1, height: 1 });
-    canvas.getContext('2d').drawImage(image, 0, 0, 1, 1);
-    return [...canvas.getContext('2d').getImageData(0, 0, 1, 1).data.slice(0, 3)];
-  }), [0x99, 0x66, 0x33]), { message: 'the conflict shows the photo saved elsewhere' }).toBe(true);
+  await expectThumbnailColour([0x99, 0x66, 0x33], 'the conflict shows the photo saved elsewhere');
   await choose(references.getByRole('button', { name: 'Replace Default reference' }), await file('again.jpg', 1000, 1000, '#222222'));
   expect(await references.locator('.reference-photos__confirm > p').evaluate((el) => ({ color: getComputedStyle(el).color, fontSize: getComputedStyle(el).fontSize }))).toEqual({
     color: 'rgb(31, 28, 24)',

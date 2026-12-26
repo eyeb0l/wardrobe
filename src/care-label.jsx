@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Camera } from "@phosphor-icons/react";
 import { CARE_FIELDS, CARE_NOTES_LIMIT, careSummary } from "../shared/garment-care.mjs";
 import { IMAGE_ACCEPT, isImageUpload } from "./image-upload.mjs";
@@ -10,7 +10,6 @@ import "./care-label.css";
 // Care instructions are part of the item draft: a scan only fills the form,
 // and nothing is saved until the person reviews it and chooses Save.
 export function CareLabelEditor({ care, onChange, onScanningChange }) {
-  const id = useId();
   const input = useRef(null);
   const scanVersion = useRef(0);
   const careRef = useRef(care);
@@ -55,7 +54,7 @@ export function CareLabelEditor({ care, onChange, onScanningChange }) {
     <summary><span className="care-label-title">Care label</span><span className="care-label-summary">{summary.length ? summary.join(" · ") : value.notes ? "Notes added" : "Not added"}</span></summary>
     <div className="care-label-body">
       <div className="care-label-scan">
-        <input ref={input} id={`${id}-photo`} className="visually-hidden" type="file" accept={IMAGE_ACCEPT} capture="environment" tabIndex={-1} aria-hidden="true"
+        <input ref={input} className="visually-hidden" type="file" accept={IMAGE_ACCEPT} capture="environment" tabIndex={-1} aria-hidden="true"
           onChange={event => { const [file] = event.target.files || []; event.target.value = ""; void scan(file); }} />
         <button type="button" className="secondary-button" disabled={scanning} onClick={() => input.current?.click()}><Camera size={16} aria-hidden="true" />{scanning ? "Reading label…" : "Scan care label"}</button>
         <p>Take or choose a close photo of the symbols. The photo isn’t kept.</p>

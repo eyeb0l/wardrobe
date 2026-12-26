@@ -6,6 +6,7 @@ export const RAIN_SUITABILITY = ['suited', 'light', 'avoid'];
 export const WEATHER_SOURCES = ['generated', 'estimated', 'edited'];
 export const WEATHER_TEMPERATURE = { min: -20, max: 45 };
 export const WEATHER_NOTE_LENGTH = 200;
+export const WEATHER_BATCH = 6;
 
 // Structured-output schema used by outfit planning and by estimates for saved
 // looks. Keep it self-contained JSON: benchmark tooling evaluates it offline.
@@ -57,12 +58,10 @@ export function weatherCondition(code) {
   return match ? { label: match[1], kind: match[2] } : { label: 'Forecast', kind: 'cloud' };
 }
 
-const finite = value => typeof value === 'number' && Number.isFinite(value);
-
 // Parse an Open-Meteo daily forecast into rounded per-date conditions.
 export function forecastDays(daily) {
   if (!daily || !Array.isArray(daily.time)) return [];
-  const at = (key, index) => Array.isArray(daily[key]) && finite(daily[key][index]) ? daily[key][index] : null;
+  const at = (key, index) => Array.isArray(daily[key]) && Number.isFinite(daily[key][index]) ? daily[key][index] : null;
   return daily.time.flatMap((date, index) => {
     const high = at('temperature_2m_max', index), low = at('temperature_2m_min', index);
     if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || high === null || low === null) return [];

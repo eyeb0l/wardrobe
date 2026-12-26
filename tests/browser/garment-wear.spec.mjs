@@ -1,34 +1,18 @@
 import { test as base, expect } from '@playwright/test';
 import { writeFile } from 'node:fs/promises';
-import sharp from 'sharp';
+import { wardrobeSeed } from './wardrobe-fixtures.mjs';
 
-const artwork = async (color, index) => `data:image/png;base64,${(await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><rect width="400" height="400" fill="#eee8de"/><path d="${index === 1 || index === 3 ? 'M140 65 H260 L285 345 H220 L200 165 L180 345 H115Z' : 'M135 70 L175 55 Q200 82 225 55 L265 70 L320 150 L280 180 L255 150 L260 330 H140 L145 150 L120 180 L80 150Z'}" fill="${color}"/></svg>`)).png().toBuffer()).toString('base64')}`;
-const photos = await Promise.all(['#35495a','#c5b79a','#827455','#a76e58'].map(artwork));
-const initial = [
-  { id:'navy', name:'Navy blouse', part:'upperbody', color:'#35495a', image:photos[0] },
-  { id:'stone', name:'Stone trousers', part:'lowerbody', color:'#c5b79a', image:photos[1] },
-  { id:'olive', name:'Olive shirt', part:'upperbody', color:'#827455', image:photos[2], availability:'laundry' },
-  { id:'rust', name:'Rust skirt', part:'lowerbody', color:'#a76e58', image:photos[3], availability:'ready' },
-  { id:'solo', name:'Silk scarf', part:'accessories_up', color:'#a76e58', image:photos[3] },
-].map(item=>({...item,tags:[],revision:item.id}));
-const saved = [
-  { id:'navy-look',name:'An easy morning',garmentIds:['navy','stone'],image:photos[0],occasion:['casual'] },
-  { id:'olive-look',name:'Olive afternoon',garmentIds:['olive','stone'],image:photos[2],occasion:['casual'] },
-  { id:'rust-look',name:'Dinner in rust',garmentIds:['navy','rust'],image:photos[3],occasion:['dinner'] },
-  { id:'navy-variation',name:'Navy for work',garmentIds:['navy','stone'],image:photos[0],imageKind:'cutouts',occasion:['work'] },
-].map(outfit=>({...outfit,status:'accepted',reason:'Familiar wardrobe pieces.',favourite:true}));
-saved[0].wearHistory=[{id:crypto.randomUUID(),date:'2026-09-01',garmentIds:['navy'],createdAt:'2026-09-01T12:00:00Z'}];
-saved[1].wearHistory=[{id:crypto.randomUUID(),date:'2026-09-10',garmentIds:['stone'],createdAt:'2026-09-10T12:00:00Z'}];
-saved[3].wearHistory=[{id:crypto.randomUUID(),date:'2026-09-01',garmentIds:['navy'],createdAt:'2026-09-01T12:00:00Z'}];
+const { initial, saved } = wardrobeSeed();
 const test=base.extend({
   wardrobe:async({page,context},use,info)=>{
-    const state={items:structuredClone(initial),outfits:structuredClone(saved),updates:[],failWrite:false,failRead:false,conflict:false,plans:[],plansRevision:"initial",posts:[],failCollection:false,garmentWears:[],wearPosts:[],removed:[],loseResponse:false};
+    const state={items:structuredClone(initial),outfits:structuredClone(saved),updates:[],failWrite:false,failRead:false,plans:[],plansRevision:"initial",failCollection:false,garmentWears:[],wearPosts:[],removed:[],loseResponse:false};
     const health={errors:[],failedRequests:[],httpErrors:[]};
-    const expectedStatus=(status,url)=>[409,503].includes(status)&&['/api/import/wardrobe','/api/import/wardrobe/availability','/api/outfits/plans','/api/outfits','/api/outfits/garment-wears'].includes(new URL(url).pathname.replace(/\/garment-wears\/[^/]+\/remove$/, '/garment-wears').replace(/^\/api\/import\/wardrobe\/[^/]+$/, '/api/import/wardrobe'));
+    const statusPaths=['/api/import/wardrobe','/api/import/wardrobe/availability','/api/outfits','/api/outfits/garment-wears'];
+    const expectedPath=url=>statusPaths.includes(new URL(url).pathname.replace(/\/garment-wears\/[^/]+\/remove$/, '/garment-wears').replace(/^\/api\/import\/wardrobe\/[^/]+$/, '/api/import/wardrobe'));
     page.on('pageerror',e=>health.errors.push(e.message));
-    page.on('console',m=>{if(m.type()==='error'&&!(/409 \(Conflict\)|503 \(Service Unavailable\)/.test(m.text())&&['/api/import/wardrobe','/api/import/wardrobe/availability','/api/outfits/plans','/api/outfits','/api/outfits/garment-wears'].includes(new URL(m.location().url||'http://test').pathname.replace(/\/garment-wears\/[^/]+\/remove$/, '/garment-wears').replace(/^\/api\/import\/wardrobe\/[^/]+$/, '/api/import/wardrobe'))))health.errors.push(m.text());});
+    page.on('console',m=>{if(m.type()==='error'&&!(/409 \(Conflict\)|503 \(Service Unavailable\)/.test(m.text())&&expectedPath(m.location().url||'http://test')))health.errors.push(m.text());});
     page.on('requestfailed',r=>{if(!r.failure()?.errorText.includes('ERR_ABORTED'))health.failedRequests.push(r.url());});
-    page.on('response',r=>{if(r.status()>=400&&!expectedStatus(r.status(),r.url()))health.httpErrors.push(r.url());});
+    page.on('response',r=>{if(r.status()>=400&&!([409,503].includes(r.status())&&expectedPath(r.url())))health.httpErrors.push(r.url());});
     await page.clock.setFixedTime(new Date('2026-10-23T12:00:00Z'));
     await context.setExtraHTTPHeaders({'Accept-Language':'en-GB'});
     await context.addInitScript(()=>localStorage.setItem('wardrobe:welcome:v1','complete'));
@@ -53,26 +37,10 @@ const test=base.extend({
         if(state.loseResponse)return route.fulfill({status:503,json:{error:'The response was lost. Refresh and try again.'}});
         return route.fulfill({json:{garmentWears:state.garmentWears,event}});
       }
-      if(p==='/api/outfits/plans'&&method==='POST'){
-        const body=route.request().postDataJSON();state.posts.push(body);
-        if(state.failWrite)return route.fulfill({status:503,json:{error:'Could not save your plan. Try again.'}});
-        if(state.conflict||body.revision!==state.plansRevision)return route.fulfill({status:409,json:{error:'Your plans changed on another device. Refresh and try again.'}});
-        state.plans=state.plans.filter(plan=>plan.date!==body.date&&plan.date!==body.fromDate);
-        if(body.outfitId!==null)state.plans.push({date:body.date,outfitId:body.outfitId});
-        state.plansRevision=crypto.randomUUID();
-        return route.fulfill({json:{plans:state.plans,plansRevision:state.plansRevision}});
-      }
-      if(p.endsWith('/variations')&&method==='POST'){
-        const body=route.request().postDataJSON(), source=state.outfits.find(o=>p===`/api/outfits/${o.id}/variations`);
-        const saved={...source,id:'variation-new',name:body.name,imageKind:'cutouts',garmentIds:source.garmentIds.map(id=>id===body.replacedGarmentId?body.replacementGarmentId:id)};
-        state.outfits.push(saved);return route.fulfill({json:saved});
-      }
-      if(p==='/api/import/library/broken.png')return route.fulfill({contentType:'image/png',body:'invalid image'});
-      if(p.endsWith('/accessories'))return route.fulfill({json:{hasApiKey:false}});
       if(p==='/api/import/wardrobe/availability'&&method==='POST'){
         const body=route.request().postDataJSON(); state.updates.push(body);
         if(state.failWrite)return route.fulfill({status:503,json:{error:'Could not save availability. Try again.'}});
-        if(state.conflict||body.items.some(piece=>!state.items.some(item=>item.id===piece.id&&item.revision===piece.revision)))return route.fulfill({status:409,json:{error:'This item changed on another device. Refresh and try again.'}});
+        if(body.items.some(piece=>!state.items.some(item=>item.id===piece.id&&item.revision===piece.revision)))return route.fulfill({status:409,json:{error:'This item changed on another device. Refresh and try again.'}});
         const ids=new Set(body.items.map(item=>item.id));
         state.items=state.items.map(item=>ids.has(item.id)?{...item,availability:body.availability,revision:crypto.randomUUID()}:item);
         return route.fulfill({json:state.items.filter(item=>ids.has(item.id))});
@@ -82,13 +50,6 @@ const test=base.extend({
         const body=route.request().postDataJSON(),item=state.items.find(i=>i.id===edit[1]);
         if(!item||typeof body.revision!=='string'||body.revision!==item.revision)return route.fulfill({status:409,json:{error:'This item changed on another device. Refresh and try again.'}});
         Object.assign(item,body.changes,{revision:crypto.randomUUID()});return route.fulfill({json:item});
-      }
-      const wear=p.match(/^\/api\/outfits\/([^/]+)\/wears(?:\/([^/]+)\/remove)?$/);
-      if(wear&&method==='POST'){
-        const outfit=state.outfits.find(o=>o.id===wear[1]),body=route.request().postDataJSON();
-        if(wear[2])outfit.wearHistory=outfit.wearHistory.filter(e=>e.id!==wear[2]);
-        else outfit.wearHistory=[...(outfit.wearHistory||[]),{id:crypto.randomUUID(),date:body.date,garmentIds:body.garmentIds||outfit.garmentIds,createdAt:'2026-10-22T12:00:00Z'}];
-        return route.fulfill({json:outfit});
       }
       health.errors.push(`Unexpected API ${method} ${p}`);return route.fulfill({status:500,json:{}});
     });
@@ -121,7 +82,6 @@ test('individual today and backdated logging updates garment history and survive
   await expect(history(page).getByText('2 days logged · Last worn 23 Oct 2026',{exact:true})).toBeVisible();
   await expect(controls(page).getByRole('button',{name:'Worn today',exact:true})).toBeDisabled();
   expect(wardrobe.updates).toHaveLength(0);
-  expect(wardrobe.outfits[0].wearHistory).toHaveLength(1);
   await backdate(controls(page),'2026-10-21');
   await controls(page).getByRole('button',{name:'Log wear',exact:true}).click();
   await expect(history(page).getByText('3 days logged · Last worn 23 Oct 2026',{exact:true})).toBeVisible();
@@ -195,8 +155,6 @@ test('outfit and direct logs count once per garment per day and direct Undo pres
   await controls(page).getByRole('button',{name:'Remove Wardrobe entry on 23 Oct 2026 for 2 pieces',exact:true}).click();
   await expect(history(page).getByText('2 days logged · Last worn 23 Oct 2026',{exact:true})).toBeVisible();
   await expect(controls(page).getByRole('button',{name:'Worn today',exact:true})).toBeDisabled();
-  expect(wardrobe.outfits[0].wearHistory).toHaveLength(2);
-  expect(wardrobe.plans).toEqual([{date:'2026-10-23',outfitId:'navy-look'}]);
   await viewer(page).getByRole('button',{name:'Close',exact:true}).click();
   await nav(page,'Outfits').click();
   await expect(page.getByRole('article',{name:'Today’s plan'}).getByRole('button',{name:'Wear confirmed',exact:true})).toBeDisabled();

@@ -7,10 +7,7 @@ export function responsiveImageApi(options = {}) {
   let handler;
 
   const attach = (server) => {
-    server.middlewares.use("/_ipx", (req, res, next) => {
-      if (!handler) return next();
-      return handler(req, res);
-    });
+    server.middlewares.use("/_ipx", (req, res) => handler(req, res));
   };
 
   return {

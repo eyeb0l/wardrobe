@@ -69,7 +69,6 @@ test('cloud import dry run is read-only, real saves preserve records and reruns 
   assert.deepEqual(await h.store.readFile(CLOUD_ROOT+'/imported/'+saved.items[0].assetName),h.cutout);
   assert.equal(records[1].modeledImage.endsWith(saved.items[0].modeledAssetName),true);
   const objectCount=h.objects.size;await importReviewedClothes(h.options);
-  assert.equal(JSON.parse(await h.store.readFile(CLOUD_ROOT+'/library.json','utf8')).length,2);
   assert.equal(h.objects.size,objectCount,'identical reruns must not upload duplicate images');
   assert.deepEqual(JSON.parse(await h.store.readFile(CLOUD_ROOT+'/library.json','utf8')),records);
   await h.store.withLease(async()=>{

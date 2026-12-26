@@ -19,8 +19,6 @@ export function WornLook({ source, entry, itemsById, outfits, busy, unavailable,
   const [loaded, setLoaded] = useState(new Set());
   const [failed, setFailed] = useState(new Set());
   const [attempt, setAttempt] = useState(0);
-  const close = useRef(onClose); close.current = onClose;
-  const saving = useRef(busy); saving.current = busy;
   useEffect(() => {
     const node = dialog.current, previous = document.activeElement, overflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden'; node.showModal();
@@ -34,7 +32,7 @@ export function WornLook({ source, entry, itemsById, outfits, busy, unavailable,
   const occasions = occasionSuggestions(outfits);
   const changed = () => { setRequestId(crypto.randomUUID()); setError(''); setResult(null); };
   const show = result?.outfit || matching;
-  return <dialog ref={dialog} className="worn-look-modal" aria-labelledby={`${id}-title`} onCancel={event => { event.preventDefault(); if (!saving.current) close.current(); }}>
+  return <dialog ref={dialog} className="worn-look-modal" aria-labelledby={`${id}-title`} onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <header><div><p>Worn on {formatWearDate(source.date)}</p><h2 id={`${id}-title`}>Save what you wore</h2></div><button className="secondary-button" type="button" disabled={busy} onClick={onClose}>Close</button></header>
     <p>Choose the pieces you wore together, preview their cutouts, and save a look for another day.</p>
     <form className="worn-look-layout" onSubmit={async event => {

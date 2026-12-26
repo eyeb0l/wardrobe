@@ -17,22 +17,19 @@ export async function prepareDecisionBytes(bytes) {
   return { image_url: `data:image/jpeg;base64,${image.toString("base64")}` };
 }
 
-export async function decisionImageIdentity(file) {
+async function readDecisionSource(file) {
   const immutable = await imageIdentity(file);
-  if (immutable) return `hosted:${JSON.stringify(immutable)}`;
+  if (immutable) return { identity: `hosted:${JSON.stringify(immutable)}` };
   if ((await stat(file)).size > 30 * 1024 * 1024) throw fail();
-  return `bytes:${digest(await readFile(file))}`;
+  const bytes = await readFile(file);
+  return { identity: `bytes:${digest(bytes)}`, bytes };
 }
+
+export const decisionImageIdentity = async (file) => (await readDecisionSource(file)).identity;
 
 export async function prepareDecisionImage(file) {
   try {
-    let identity = await imageIdentity(file), bytes;
-    if (identity) identity = `hosted:${JSON.stringify(identity)}`;
-    else {
-      if ((await stat(file)).size > 30 * 1024 * 1024) throw fail();
-      bytes = await readFile(file);
-      identity = `bytes:${digest(bytes)}`;
-    }
+    let { identity, bytes } = await readDecisionSource(file);
     const key = JSON.stringify([file, identity]);
     if (prepared.has(key)) return { ...prepared.get(key), file };
     let work = pending.get(key);

@@ -6,6 +6,7 @@ import os from 'node:os';
 import { Readable } from 'node:stream';
 import { wardrobeImportApi } from './import-job-api.mjs';
 import { migrateBrowserEdits, EDITS_KEY, DELETED_KEY } from '../src/wardrobe-sync.mjs';
+import { compareWardrobeItems, moveWithinCategory } from '../shared/wardrobe-order.mjs';
 
 async function fixture(t) {
   const root = await mkdtemp(path.join(os.tmpdir(),'wardrobe-sync-')); t.after(()=>rm(root,{recursive:true,force:true}));
@@ -118,7 +119,6 @@ test('category ordering persists across clients and preserves metadata, hidden i
   const initial = (await h.request()).body;
   const payload = { part: 'upperbody', expectedIds: ['outside-1', 'outside-3'], ids: ['outside-3', 'outside-1'] };
   assert.equal((await h.request('POST', '/api/import/wardrobe/reorder', payload)).status, 200);
-  const { compareWardrobeItems } = await import('../shared/wardrobe-order.mjs');
   const fresh = (await (await h.connect())()).body;
   assert.deepEqual([...fresh].sort(compareWardrobeItems).map(item => item.id), ['outside-3', 'outside-1', 'outside-2']);
   const disk = JSON.parse(await readFile(file, 'utf8'));
@@ -153,8 +153,7 @@ test('reorder rejects cross-category, duplicate, missing and stale orders withou
   assert.deepEqual(results.map(result => result.status).sort(), [200, 409]);
 });
 
-test('new unranked pieces follow saved positions; moves cannot cross category boundaries', async () => {
-  const { compareWardrobeItems, moveWithinCategory } = await import('../shared/wardrobe-order.mjs');
+test('new unranked pieces follow saved positions; moves cannot cross category boundaries', () => {
   const items = [{ id: 'dress', part: 'dresses', sortOrder: 0 }, { id: 'new', part: 'upperbody' }, { id: 'top', part: 'upperbody', sortOrder: 0 }];
   assert.deepEqual([...items].sort(compareWardrobeItems).map(item => item.id), ['top', 'new', 'dress']);
   assert.equal(moveWithinCategory(items, 'dress', 'top'), null);
@@ -175,7 +174,6 @@ test('legacy category migration clears saved positions while same-category edits
   assert.deepEqual(records[0].custom, h.originals[0].custom);
   assert.equal(records[0].image, h.originals[0].image);
   assert.equal(records[1].sortOrder, 0);
-  const { compareWardrobeItems } = await import('../shared/wardrobe-order.mjs');
   assert.deepEqual([...records].sort(compareWardrobeItems).map(item => item.id), ['outside-2', 'outside-1']);
 });
 

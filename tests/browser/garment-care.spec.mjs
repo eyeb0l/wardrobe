@@ -23,9 +23,7 @@ const test = base.extend({
       const p = new URL(route.request().url()).pathname, method = route.request().method();
       if (p === '/api/import/wardrobe') return route.fulfill({ json: state.items });
       if (p === '/api/import/jobs') return route.fulfill({ json: [] });
-      if (p === '/api/import/config' || p === '/api/outfits/config') return route.fulfill({ json: { ready: false, hasApiKey: true, modelReferences: [] } });
-      if (p === '/api/outfits/discovery/config') return route.fulfill({ json: { ready: false, enabled: false } });
-      if (p === '/api/outfits/jobs') return route.fulfill({ json: { jobs: [] } });
+      if (p === '/api/import/config') return route.fulfill({ json: { ready: false, hasApiKey: true, modelReferences: [] } });
       if (p === '/api/outfits') return route.fulfill({ json: { outfits: [] } });
       if (p === '/api/import/care-label/scan' && method === 'POST') {
         const body = route.request().postDataJSON(); state.scans.push(body);

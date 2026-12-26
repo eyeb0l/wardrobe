@@ -1,13 +1,10 @@
 import { decide } from "./decisions.mjs";
 import { imageInput } from "./decision-images.mjs";
 import { decisionUsageLog } from "./decision-usage.mjs";
-import { SHOPPING_FRAME_INVARIANCE } from "./shopping-policy.mjs";
+import { SHOPPING_FRAME_INVARIANCE, confidentChoice } from "./shopping-policy.mjs";
 
-const VERDICTS = ["good-addition", "consider", "skip", "unclear"];
 const DIMENSIONS = ["similar", "different", "unclear"];
 const COMPARISON_STATES = ["checked", "unavailable", "not-shortlisted"];
-const confidentChoice = answer => answer?.type === "choice" && answer.confidence >= .75
-  && answer.probabilities?.find(row => row.value === answer.choice)?.probability >= .75 ? answer.choice : "unclear";
 const unavailable = () => ({ verdict: "unclear", state: "unavailable", evidence: "unavailable" });
 
 const MAX_ITEM_ID = 120;
@@ -78,7 +75,7 @@ export async function decideShoppingVerdict({ candidate, referenceImage, sheets,
     const result = await (aborted ? Promise.race([work, aborted]) : work);
     active();
     const evidence = confidentChoice(result.answers[0]), selected = confidentChoice(result.answers[1]);
-    const verdict = evidence === "sufficient" && VERDICTS.includes(selected) ? selected : "unclear";
+    const verdict = evidence === "sufficient" ? selected : "unclear";
     return { verdict, state: verdict === "unclear" ? "unclear" : "decided", evidence };
   } catch {
     // A disconnected or stale request must propagate to the caller, including

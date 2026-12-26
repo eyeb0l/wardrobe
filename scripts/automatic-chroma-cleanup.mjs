@@ -1,16 +1,8 @@
 import sharp from 'sharp';
-import { processChromaBackground } from './chroma-processing.mjs';
+import { keyChroma as chroma, processChromaBackground } from './chroma-processing.mjs';
 
 export const CLEANUP_STRENGTHS = [46, 62, 78, 94, 110];
 const rgb = key => [1, 3, 5].map(i => parseInt(key.slice(i, i + 2), 16));
-const chroma = (data, i, key) => {
-  let high = 0, low = 0, nh = 0, nl = 0;
-  for (let c = 0; c < 3; c++) {
-    if (key[c] > 127) { high += data[i + c]; nh++; }
-    else { low += data[i + c]; nl++; }
-  }
-  return high / nh - low / nl;
-};
 
 // Fixed output-space criteria: no dependency on the cleaner's strength,
 // corrected-pixel mask, or success counter. Alpha weighting measures visible
@@ -70,7 +62,7 @@ export async function inspectFinishedCutout(bytes, keyHex, { repair = false, cor
     region.right = Math.max(region.right, x); region.bottom = Math.max(region.bottom, y);
     regions.set(cell, region);
   }
-  return { contaminatedPixels, maxSpill, width, height, ...(repair ? { repairedPixels, bytes: await sharp(repaired, { raw: { width, height, channels: 4 } }).png().toBuffer() } : {}),
+  return { contaminatedPixels, maxSpill, width, height, ...(repair ? { repairedPixels, bytes: repairedPixels ? await sharp(repaired, { raw: { width, height, channels: 4 } }).png().toBuffer() : bytes } : {}),
     regions: [...regions.values()].slice(0, 48).map(r => ({ x: r.x, y: r.y, width: r.right - r.x + 1, height: r.bottom - r.y + 1 })) };
 }
 
@@ -132,15 +124,14 @@ export async function automaticChromaCleanup(source, key, { strengths = CLEANUP_
       continue;
     }
     baseline ||= candidate;
-    let repairedPixels = 0;
+    let repairedPixels = 0, finished;
     if (candidate.hasBackground) {
-      const repair = await inspectFinishedCutout(candidate.bytes, key, { repair: true, correctionMask: candidate.correctionMask });
-      candidate.bytes = repair.bytes;
-      repairedPixels = repair.repairedPixels;
-    }
-    const finished = await inspectFinishedCutout(candidate.bytes, key);
+      const { bytes: repairedBytes, repairedPixels: repaired, ...metrics } = await inspectFinishedCutout(candidate.bytes, key, { repair: true, correctionMask: candidate.correctionMask });
+      candidate.bytes = repairedBytes;
+      repairedPixels = repaired;
+      finished = repaired ? await inspectFinishedCutout(candidate.bytes, key) : metrics;
+    } else finished = await inspectFinishedCutout(candidate.bytes, key);
     const preservation = inspectPreservation(baseline, candidate, key);
-    // Existing transparent assets are preserved byte-for-pixel by the cleaner.
     // A key-like fabric boundary with no reliable anchor remains uncertain.
     const uncertain = candidate.hasBackground && candidate.verification.contaminatedPixels > 0;
     const clean = finished.contaminatedPixels === 0 && preservation.safe && !uncertain;

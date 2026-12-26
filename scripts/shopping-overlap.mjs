@@ -3,7 +3,7 @@ import { readFile } from "./storage-fs.mjs";
 import { decide, decisionsConfig } from "./decisions.mjs";
 import { prepareDecisionBytes, imageInput } from "./decision-images.mjs";
 import { decisionUsageLog } from "./decision-usage.mjs";
-import { SHOPPING_FRAME_INVARIANCE } from "./shopping-policy.mjs";
+import { SHOPPING_FRAME_INVARIANCE, confidentChoice } from "./shopping-policy.mjs";
 
 export const overlapImageHash = bytes => createHash("sha256").update(bytes).digest("hex");
 export const shoppingOverlapReady = env => env.WARDROBE_DECISIONS_SHOPPING_OVERLAP_ENABLED === "1" && decisionsConfig(env).ready;
@@ -105,9 +105,7 @@ export async function compareShoppingOverlap({ candidate, notes, retailerCandida
     return { state: "checked", matches: items.map((item, index) => {
       const comparison = { itemId: item.id };
       for (const [offset, axis] of judgments.entries()) {
-        const answer = result.answers[index * judgments.length + offset];
-        const winningProbability = answer.probabilities?.find(row => row.value === answer.choice)?.probability;
-        comparison[axis] = answer.type === "choice" && answer.confidence >= .75 && winningProbability >= .75 ? answer.choice : "unclear";
+        comparison[axis] = confidentChoice(result.answers[index * judgments.length + offset]);
       }
       return comparison;
     }) };

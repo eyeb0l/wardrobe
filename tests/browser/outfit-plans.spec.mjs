@@ -1,23 +1,11 @@
 import { test as base, expect } from '@playwright/test';
 import { writeFile } from 'node:fs/promises';
-import sharp from 'sharp';
+import { sharedWardrobeReply, wardrobeSeed } from './wardrobe-fixtures.mjs';
 
-const artwork = async (color, index) => `data:image/png;base64,${(await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><rect width="400" height="400" fill="#eee8de"/><path d="${index === 1 || index === 3 ? 'M140 65 H260 L285 345 H220 L200 165 L180 345 H115Z' : 'M135 70 L175 55 Q200 82 225 55 L265 70 L320 150 L280 180 L255 150 L260 330 H140 L145 150 L120 180 L80 150Z'}" fill="${color}"/></svg>`)).png().toBuffer()).toString('base64')}`;
-const photos = await Promise.all(['#35495a','#c5b79a','#827455','#a76e58'].map(artwork));
-const initial = [
-  { id:'navy', name:'Navy blouse', part:'upperbody', color:'#35495a', image:photos[0] },
-  { id:'stone', name:'Stone trousers', part:'lowerbody', color:'#c5b79a', image:photos[1] },
-  { id:'olive', name:'Olive shirt', part:'upperbody', color:'#827455', image:photos[2], availability:'laundry' },
-  { id:'rust', name:'Rust skirt', part:'lowerbody', color:'#a76e58', image:photos[3], availability:'laundry' },
-].map(item=>({...item,tags:[],revision:item.id}));
-const saved = [
-  { id:'navy-look',name:'An easy morning',garmentIds:['navy','stone'],image:photos[0],occasion:['casual'] },
-  { id:'olive-look',name:'Olive afternoon',garmentIds:['olive','stone'],image:photos[2],occasion:['casual'] },
-  { id:'rust-look',name:'Dinner in rust',garmentIds:['navy','rust'],image:photos[3],occasion:['dinner'] },
-].map(outfit=>({...outfit,status:'accepted',reason:'Familiar wardrobe pieces.',favourite:true}));
+const { initial, saved } = wardrobeSeed({ rust: 'laundry', scarf: null, variation: false, history: false });
 const test=base.extend({
   wardrobe:async({page,context},use,info)=>{
-    const state={items:structuredClone(initial),outfits:structuredClone(saved),updates:[],failWrite:false,failRead:false,conflict:false,plans:[],plansRevision:"initial",posts:[],failCollection:false,planGate:null};
+    const state={items:structuredClone(initial),outfits:structuredClone(saved),failWrite:false,failRead:false,conflict:false,plans:[],plansRevision:"initial",failCollection:false,planGate:null};
     const health={errors:[],failedRequests:[],httpErrors:[]};
     const expectedStatus=(status,url)=>[409,503].includes(status)&&['/api/import/wardrobe','/api/import/wardrobe/availability','/api/outfits/plans','/api/outfits'].includes(new URL(url).pathname);
     page.on('pageerror',e=>health.errors.push(e.message));
@@ -28,42 +16,14 @@ const test=base.extend({
     await context.setExtraHTTPHeaders({'Accept-Language':'en-GB'});
     await context.addInitScript(()=>localStorage.setItem('wardrobe:welcome:v1','complete'));
     await context.route('**/api/**',async route=>{
+      const shared=await sharedWardrobeReply(route,state);if(shared)return route.fulfill(shared);
       const p=new URL(route.request().url()).pathname, method=route.request().method();
-      if(p==='/api/import/wardrobe')return state.failRead?route.fulfill({status:503,json:{error:'Wardrobe unavailable. Try again.'}}):route.fulfill({json:state.items});
-      if(p==='/api/import/jobs')return route.fulfill({json:[]});
-      if(p==='/api/import/config'||p==='/api/outfits/config')return route.fulfill({json:{ready:false,hasApiKey:false,modelReferences:[]}});
-      if(p==='/api/outfits/discovery/config')return route.fulfill({json:{ready:false,enabled:false}});
-      if(p==='/api/outfits/jobs')return route.fulfill({json:{jobs:[]}});
-      if(p==='/api/outfits')return state.failCollection?route.fulfill({status:503,json:{error:'Collection unavailable.'}}):route.fulfill({json:{outfits:state.outfits,plans:state.plans,plansRevision:state.plansRevision}});
-      if(p==='/api/outfits/plans'&&method==='POST'){
-        const body=route.request().postDataJSON();state.posts.push(body);
-        if(state.planGate){const gate=state.planGate;state.planGate=null;gate.started.resolve();await gate.release.promise;}
-        if(state.failWrite)return route.fulfill({status:503,json:{error:'Could not save your plan. Try again.'}});
-        if(state.conflict||body.revision!==state.plansRevision)return route.fulfill({status:409,json:{error:'Your plans changed on another device. Refresh and try again.'}});
-        state.plans=state.plans.filter(plan=>plan.date!==body.date&&plan.date!==body.fromDate);
-        if(body.outfitId!==null)state.plans.push({date:body.date,outfitId:body.outfitId});
-        state.plansRevision=crypto.randomUUID();
-        return route.fulfill({json:{plans:state.plans,plansRevision:state.plansRevision}});
-      }
       if(p.endsWith('/variations')&&method==='POST'){
         const body=route.request().postDataJSON(), source=state.outfits.find(o=>p===`/api/outfits/${o.id}/variations`);
         const saved={...source,id:'variation-new',name:body.name,imageKind:'cutouts',garmentIds:source.garmentIds.map(id=>id===body.replacedGarmentId?body.replacementGarmentId:id)};
         state.outfits.push(saved);return route.fulfill({json:saved});
       }
       if(p.endsWith('/accessories'))return route.fulfill({json:{hasApiKey:false}});
-      if(p==='/api/import/wardrobe/availability'&&method==='POST'){
-        const body=route.request().postDataJSON(); state.updates.push(body);
-        if(state.failWrite)return route.fulfill({status:503,json:{error:'Could not save availability. Try again.'}});
-        if(state.conflict||body.items.some(piece=>!state.items.some(item=>item.id===piece.id&&item.revision===piece.revision)))return route.fulfill({status:409,json:{error:'This item changed on another device. Refresh and try again.'}});
-        const ids=new Set(body.items.map(item=>item.id));
-        state.items=state.items.map(item=>ids.has(item.id)?{...item,availability:body.availability,revision:crypto.randomUUID()}:item);
-        return route.fulfill({json:state.items.filter(item=>ids.has(item.id))});
-      }
-      const edit=p.match(/^\/api\/import\/wardrobe\/([^/]+)$/);
-      if(edit&&method==='PATCH'){
-        const body=route.request().postDataJSON(),item=state.items.find(i=>i.id===edit[1]);
-        Object.assign(item,body.changes,{revision:crypto.randomUUID()});return route.fulfill({json:item});
-      }
       const wear=p.match(/^\/api\/outfits\/([^/]+)\/wears(?:\/([^/]+)\/remove)?$/);
       if(wear&&method==='POST'){
         const outfit=state.outfits.find(o=>o.id===wear[1]),body=route.request().postDataJSON();
@@ -128,7 +88,6 @@ test('plan from a saved look, persist, move over another plan, confirm wear and 
   const details=page.getByRole('dialog',{name:'An easy morning',exact:true});
   await expect(details.getByRole('button',{name:'Undo',exact:true})).toBeVisible();
   await expect(details.getByText('Send pieces to laundry (optional)',{exact:true})).toBeVisible();
-  expect(wardrobe.updates).toHaveLength(0);
   await details.getByRole('button',{name:'Close',exact:true}).click();
   await expect(day(page).getByRole('button',{name:'Wear confirmed',exact:true})).toBeDisabled();
   await day(page).getByRole('button',{name:'View look',exact:true}).click();

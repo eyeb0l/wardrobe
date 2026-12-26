@@ -22,7 +22,6 @@ body.viewer-open { overflow: hidden; }
 .wardrobe-site-nav a { display: flex; align-items: center; min-height: 40px; padding: 8px 16px; border-radius: var(--radius-pill); color: var(--muted); text-decoration: none; font-size: 15px; font-weight: 540; transition: background-color 160ms ease, color 160ms ease; }
 .wardrobe-site-nav a:hover { color: var(--ink); background: var(--tint); }
 .wardrobe-site-nav a[aria-current="page"] { color: var(--ink); background: var(--surface); box-shadow: 0 0 0 1px var(--line), var(--shadow-s); }
-.wardrobe-site-nav a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .gallery-pane { min-width: 0; max-width: calc(var(--page-width) + 2 * var(--page-gutter)); margin: 0 auto; padding: 0 var(--page-gutter); }
 
@@ -97,7 +96,6 @@ body.viewer-open { overflow: hidden; }
 }
 
 .category-nav button:focus-visible {
-  outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
 
@@ -158,11 +156,6 @@ button.gallery-item:hover { border-color: var(--line-strong); box-shadow: var(--
 .gallery-item:focus-visible img { transform: scale(1); }
 
 .gallery-item.selected, .availability-item:has(> label input:checked) > .gallery-item { border-color: var(--ink); box-shadow: var(--selected-ring); }
-
-.gallery-item:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
 
 .status {
   margin: 48px 0;
@@ -324,12 +317,6 @@ button.gallery-item:hover { border-color: var(--line-strong); box-shadow: var(--
   padding: 20px 32px 16px;
 }
 
-.modeled-heading h2 {
-  max-width: none;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
 .has-modeled-image .viewer-icon-close {
   margin: 20px 20px -64px 0;
   background: rgba(255, 253, 250, .88);
@@ -367,9 +354,7 @@ button.gallery-item:hover { border-color: var(--line-strong); box-shadow: var(--
 }
 
 .viewer-art.viewer-art-caption {
-  --piece-rotation: -2deg;
   flex: none;
-  width: 100%;
   height: 112px;
   min-height: 0;
   margin: 0;
@@ -419,7 +404,6 @@ button.gallery-item:hover { border-color: var(--line-strong); box-shadow: var(--
   white-space: nowrap;
 }
 
-.viewer-details,
 .viewer-details.editing {
   flex: 0 0 auto;
   padding: 24px 0 0;
@@ -530,11 +514,6 @@ button.gallery-item:hover { border-color: var(--line-strong); box-shadow: var(--
   font-weight: 550;
 }
 
-.color-slot-heading small {
-  color: var(--muted);
-  font-size: 12px;
-}
-
 .color-slot-heading button {
   border: 0;
   padding: 0;
@@ -580,11 +559,6 @@ button.gallery-item:hover { border-color: var(--line-strong); box-shadow: var(--
   gap: 2px;
 }
 
-.selected-color-copy small {
-  color: var(--muted);
-  font-size: 12px;
-}
-
 .selected-color-copy strong {
   color: var(--ink);
   font-size: 13px;
@@ -601,8 +575,9 @@ button.gallery-item:hover { border-color: var(--line-strong); box-shadow: var(--
   margin: 14px 0 8px;
 }
 
-.suggestion-heading span,
-.suggestion-heading small {
+.color-slot-heading small,
+.selected-color-copy small,
+.suggestion-heading span {
   color: var(--muted);
   font-size: 12px;
 }
@@ -704,7 +679,6 @@ button.gallery-item:hover { border-color: var(--line-strong); box-shadow: var(--
 .editable-tag button:focus-visible { color: var(--accent); }
 
 .tag-input-row { display: flex; gap: 8px; }
-.tag-input-row input { min-width: 0; }
 .tag-input-row button {
   flex: 0 0 44px;
   width: 44px;
@@ -768,7 +742,6 @@ button.gallery-item:hover { border-color: var(--line-strong); box-shadow: var(--
   .app-shell.is-arranging .piece-count { flex-basis: 100%; }
   .wardrobe-availability { order: 4; flex: 0 1 auto; margin-left: auto; }
   .app-shell.is-arranging .wardrobe-availability { flex: 1 1 0; margin-left: 0; }
-  .app-shell.is-arranging .wardrobe-availability > .field { width: 100%; }
   /* Two fixed rows, so the chip that starts each one is known. At rest it moves its left padding to the right, keeping its width, so its text starts on the page gutter where a selected chip's pill does. */
   .category-nav { order: 5; flex-wrap: wrap; overflow: visible; row-gap: 2px; }
   .category-nav::after { content: ""; order: 1; flex-basis: 100%; }
@@ -789,11 +762,10 @@ button.gallery-item:hover { border-color: var(--line-strong); box-shadow: var(--
   .viewer-art.viewer-art-caption { height: 100px; }
   .has-modeled-image .viewer-details.editing { padding: 12px 20px 30px; }
   .viewer-art { flex-basis: min(30vh, 260px); height: min(30vh, 260px); min-height: 190px; margin-top: 18px; padding: 16px; }
-  .viewer-details, .viewer-details.editing { padding: 20px 0 0; }
+  .viewer-details.editing { padding: 20px 0 0; }
   .viewer-actions { gap: 8px; margin-top: 22px; }
   .viewer-actions .action-spacer { display: none; }
   .viewer-actions .delete-button { margin-right: auto; }
-  .sample-button { width: 100%; }
 }
 
 @media (max-width: 380px) {
@@ -811,7 +783,6 @@ button.gallery-item:hover { border-color: var(--line-strong); box-shadow: var(--
 }
 
 .modeled-regenerate-button { margin-top: 20px; }
-.modeled-regenerate-button:disabled { opacity: .5; cursor: not-allowed; }
 
 .manual-photo-upload { margin-top: 14px; }
 .manual-photo-help { margin: 8px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
@@ -830,7 +801,6 @@ button.gallery-item:hover { border-color: var(--line-strong); box-shadow: var(--
 .modeled-crop-control input { width: 100%; min-width: 0; accent-color: var(--ink); }
 .modeled-crop-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 
-.viewer :is(button, input, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .viewer select:disabled { opacity: .5; cursor: not-allowed; }
 .viewer .status.error { margin: 16px 0; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
 
@@ -860,7 +830,6 @@ button.gallery-item:hover { border-color: var(--line-strong); box-shadow: var(--
 /* Selection sits in the tile's corner; the name beside the checkbox is read out, not shown twice. */
 .wear-select, .laundry-select { position: absolute; top: 2px; right: 2px; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; font-size: 0; cursor: pointer; }
 .wear-select input, .laundry-select input { width: 20px; height: 20px; margin: 0; cursor: pointer; }
-.availability-item > .gallery-item { width: 100%; }
 .gallery-item.in-laundry img { opacity: .5; }
 .availability-badge { position: absolute; top: 8px; left: 8px; border-radius: var(--radius-pill); padding: 2px 9px; background: var(--warn-soft); color: var(--warn); font-size: 12px; font-weight: 550; line-height: 1.5; white-space: nowrap; }
 .wear-select:focus-within, .laundry-select:focus-within { outline: 2px solid var(--accent); outline-offset: -6px; }

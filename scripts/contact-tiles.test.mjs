@@ -118,8 +118,7 @@ test("hosted tiles persist by immutable source, skip original downloads on later
   assert.equal((await h.pg.query("SELECT * FROM wardrobe_contact_tiles")).rows.length, 3, "corrupt sources are not cached");
   h.reads.length = 0; h.queries.length = 0;
   const second = await withStorage(h.cold(), () => contactTiles(groups));
-  const summary = (results) => results.map((result) => result && [result.file, result.hash, result.identity, result.tile.toString("base64")]);
-  assert.deepEqual(summary(second), summary(first));
+  assert.deepEqual(second, first);
   const [{ blob_url: badUrl }] = (await h.pg.query("SELECT blob_url FROM wardrobe_files WHERE path = $1", [bad])).rows;
   assert.deepEqual(h.reads, [badUrl], "cached tiles need no original downloads; only the uncacheable corrupt source is retried");
   assert.ok(h.queries.length <= 4, `batched metadata and tile reads (${h.queries.length} queries)`);

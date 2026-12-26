@@ -257,8 +257,7 @@ piece's revision and write the batch together. A stale or deleted piece rejects
 the entire batch; refresh and retry with the current wardrobe. Failed saves keep
 selection and an error visible, and a failed recovery read blocks another bulk
 update until a successful refresh. Existing photo generation and saved variation
-creation remain available for planning looks; laundry only excludes looks from
-the daily shortlist.
+creation remain available for planning looks.
 
 ## Choose a saved outfit
 

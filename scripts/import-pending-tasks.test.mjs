@@ -112,7 +112,7 @@ for (const [triggerStage, action, generatedStage] of [
 ]) {
   test(`a crash immediately after ${triggerStage} ${action} saves a recoverable new ${generatedStage} task`, async (t) => {
     const h = await harness(t);
-    const current = job(generatedStage, action === "regenerate" ? "review" : "pending", 2);
+    const current = job(generatedStage, "pending", 2);
     current.stages[triggerStage].status = "review";
     await h.save(current);
     await writeFile(path.join(h.root, "data", "model-reference.png"), "reference");
@@ -165,7 +165,6 @@ test("regeneration dispatch reuses its committed identity and performs only one 
 test("failed garment persistence rolls back the newly authorized modeled task", async (t) => {
   const h = await harness(t);
   const current = job("garment", "review", 1);
-  current.stages.modeled = { status: "pending", attempts: 0 };
   await h.save(current);
   await writeFile(path.join(h.root, "data", "model-reference.png"), "reference");
   // The missing garment asset makes persistImported fail after approval saves.

@@ -221,7 +221,7 @@ test('rejects an incomplete import without discarding the previous candidate', a
   expect(shopping.analyses).toHaveLength(0);
 });
 
-test('cancel ignores a late response and keeps the previous candidate', async ({ page, shopping }) => {
+async function startDelayedImport(page, shopping) {
   await importProduct(page);
   let release;
   let finished = false;
@@ -232,9 +232,16 @@ test('cancel ignores a late response and keeps the previous candidate', async ({
   };
   await page.getByRole('button', { name: 'Import link', exact: true }).click();
   await expect.poll(() => typeof release).toBe('function');
+  return async () => {
+    release();
+    await expect.poll(() => finished).toBe(true);
+  };
+}
+
+test('cancel ignores a late response and keeps the previous candidate', async ({ page, shopping }) => {
+  const finishImport = await startDelayedImport(page, shopping);
   await page.getByRole('button', { name: 'Cancel import', exact: true }).click();
-  release();
-  await expect.poll(() => finished).toBe(true);
+  await finishImport();
   await expect(page.getByRole('heading', { name: source.name, exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Late response', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Check this piece', exact: true })).toBeEnabled();
@@ -243,20 +250,10 @@ test('cancel ignores a late response and keeps the previous candidate', async ({
 });
 
 test('replacement during import ignores the late retailer response', async ({ page, shopping }) => {
-  await importProduct(page);
-  let release;
-  let finished = false;
-  shopping.state.importHandler = async route => {
-    await new Promise(resolve => { release = resolve; });
-    await route.fulfill({ json: { imageDataUrl, name: 'Late response', websiteSource: { ...source, name: 'Late response' } } });
-    finished = true;
-  };
-  await page.getByRole('button', { name: 'Import link', exact: true }).click();
-  await expect.poll(() => typeof release).toBe('function');
+  const finishImport = await startDelayedImport(page, shopping);
   await page.getByLabel('Choose a shopping image', { exact: true }).setInputFiles({ name: 'replacement-during-import.png', mimeType: 'image/png', buffer: png });
   await expect(page.getByText('replacement-during-import.png', { exact: true })).toBeVisible();
-  release();
-  await expect.poll(() => finished).toBe(true);
+  await finishImport();
   await expect(page.locator('.shopping-product-source')).toHaveCount(0);
   await expect(page.getByText('replacement-during-import.png', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Check this piece', exact: true })).toBeEnabled();

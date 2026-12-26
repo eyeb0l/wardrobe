@@ -130,12 +130,7 @@ test('warmup reads each original once and HTTP delivery revalidates privately', 
   await h.store.warmDisplayImages(h.file);
   assert.equal(h.gets.filter(url=>url===originalUrl).length,1);
   assert.equal(h.puts.length,1+DISPLAY_WIDTHS.length);
-  const request=async(condition)=>{
-    const headers={};let bytes;
-    const res={statusCode:200,setHeader(k,v){headers[k]=v},end(value){bytes=value}};
-    await withStorage(h.store,()=>sendDisplayImage({headers:{'if-none-match':condition}},res,h.file,new URL('http://local/api/file?format=webp&w=320')));
-    return {headers,bytes,status:res.statusCode};
-  };
+  const request = (condition) => deliver(h.store, h.file, '', condition);
   const first=await request(); assert.equal(first.headers['Content-Type'],'image/webp'); assert.equal(first.headers['Cache-Control'],'private, no-cache');
   assert.equal(h.gets.length, 1, 'warmup seeds the bounded derivative cache without reading back uploads');
   const second=await request(first.headers.ETag);assert.equal(second.status,304);assert.equal(second.bytes,undefined);
@@ -147,12 +142,7 @@ test('local variants reuse the content hash until the file is replaced in place 
   const file=path.join(root,'photo.png'), image=color=>sharp({create:{width:400,height:300,channels:4,background:color}}).png().toBuffer();
   await fs.writeFile(file,await image('#336699'));
   let reads=0; const storage={...fs,async readFile(...args){reads++;return fs.readFile(...args);}};
-  const request=async(condition)=>{
-    const headers={};let bytes;
-    const res={statusCode:200,setHeader(k,v){headers[k]=v},end(value){bytes=value}};
-    await withStorage(storage,()=>sendDisplayImage({headers:{'if-none-match':condition}},res,file,new URL('http://local/api/file?format=webp&w=320')));
-    return {etag:headers.ETag,bytes,status:res.statusCode};
-  };
+  const request = (condition) => deliver(storage, file, '', condition);
   const first=await request(); assert.equal(first.status,200); assert.equal(reads,1);
   assert.equal((await request(first.etag)).status,304,'revalidation');
   assert.ok((await request()).bytes.equals(first.bytes)); assert.equal(reads,1,'unchanged files are neither reread nor rehashed');
@@ -266,7 +256,7 @@ const deliver = async (store, file, query, condition) => {
   const res = { statusCode: 200, setHeader(k, v) { headers[k] = v; }, end(value) { bytes = value; } };
   const send = () => sendDisplayImage({ headers: { 'if-none-match': condition } }, res, file, new URL(`http://local/api/file?format=webp&w=320${query}`));
   await (store ? withStorage(store, send) : send());
-  return { cache: headers['Cache-Control'], etag: headers.ETag, bytes, status: res.statusCode };
+  return { cache: headers['Cache-Control'], etag: headers.ETag, headers, bytes, status: res.statusCode };
 };
 const KEEP = 'private, max-age=31536000, immutable', REVALIDATE = 'private, no-cache';
 

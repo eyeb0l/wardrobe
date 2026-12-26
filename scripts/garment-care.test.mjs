@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -52,7 +52,6 @@ test("care saves with the item, clears fully and leaves untouched revisions unch
 async function scanHarness(t, { env = {}, reply } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "wardrobe-care-scan-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(path.join(root, "data"), { recursive: true });
   const requests = [];
   const paid = [];
   const plugin = wardrobeImportApi({

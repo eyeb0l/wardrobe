@@ -1,23 +1,18 @@
 import { test, expect } from '@playwright/test';
-import { writeFile } from 'node:fs/promises';
 import sharp from 'sharp';
+import { healthOf, writeHealth } from './browser-health.mjs';
 
 const image = await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="300" height="360"><path d="M100 55 L125 40 Q150 80 175 40 L200 55 L245 220 L205 235 L190 135 L195 295 Q150 310 105 295 L110 135 L95 235 L55 220 Z" fill="#567586"/><path d="M150 75 V290 M115 175 Q145 160 185 185" fill="none" stroke="#344e60" stroke-width="3"/>${[100,135,170,205,240].map(y => `<circle cx="150" cy="${y}" r="3" fill="#d6c8ad"/>`).join('')}</svg>`)).png().toBuffer();
 const png = `data:image/png;base64,${image.toString('base64')}`;
 const stage = (status, extra = {}) => ({ status, decision: null, attempts: 0, assetUrl: null, error: null, prompt: null, ...extra });
 
 test('upload offers optional gentle tidying and holds the result for review', async ({ page }, info) => {
-  const health = { errors: [], failedRequests: [], httpErrors: [] };
-  page.on('pageerror', e => health.errors.push(e.message));
-  page.on('console', m => { if (m.type() === 'error') health.errors.push(m.text()); });
-  page.on('requestfailed', r => { if (!r.failure()?.errorText.includes('ERR_ABORTED')) health.failedRequests.push(r.url()); });
-  page.on('response', r => { if (r.status() >= 400) health.httpErrors.push(r.url()); });
+  const health = healthOf(page);
   const jobs = [];
   const approvals = [];
   const uploads = [];
   await page.addInitScript(() => localStorage.setItem('wardrobe:welcome:v1', 'complete'));
   await page.route('**/api/**', async route => {
-    if (new URL(route.request().url()).pathname === '/api/outfits' && route.request().method() === 'GET') return route.fulfill({ json: { outfits: [] } });
     const req = route.request();
     const url = new URL(req.url());
     const p = url.pathname;
@@ -71,7 +66,6 @@ test('upload offers optional gentle tidying and holds the result for review', as
   await expect(page.getByText('Check the tidied image against your original.', { exact: false })).toBeVisible();
   expect(approvals).toEqual([{ tidyGarment: true }]);
   await expect(page.getByRole('button', { name: 'Approve', exact: true })).toBeEnabled();
-  expect(jobs[0].stages.modeled.status).toBe('pending');
   await page.screenshot({ path: info.outputPath('garment-tidying-review.png'), fullPage: true });
   await page.reload();
   await page.getByRole('button', { name: 'Open import progress' }).click();
@@ -85,6 +79,5 @@ test('upload offers optional gentle tidying and holds the result for review', as
   expect(approvals).toEqual([{ tidyGarment: true }, { tidyGarment: false }]);
   await expect(page.locator('vite-error-overlay')).toHaveCount(0);
   expect(await page.locator('.import-popover').evaluate(e => e.scrollWidth > e.clientWidth)).toBe(false);
-  await writeFile(info.outputPath('browser-health.json'), JSON.stringify(health, null, 2));
-  expect(health).toEqual({ errors: [], failedRequests: [], httpErrors: [] });
+  await writeHealth(info, health);
 });

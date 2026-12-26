@@ -335,9 +335,8 @@ test("first variation photo direction avoids nonexistent prior attempts, and ret
   assert.doesNotMatch(retryWithoutImagePrompt, /previous attempt|previous generated attempt/i);
 });
 
-test("Vite-order module reload takes ownership before recovery and ignores late old-generation output", async (t) => {
-  let release;
-  let signal;
+async function suspendedEdit(t) {
+  let release, signal;
   const h = await harness(t, { edit: async (_, options) => {
     signal = options.signal;
     // Simulate an adapter that ignores abort and reports its result late.
@@ -346,6 +345,11 @@ test("Vite-order module reload takes ownership before recovery and ignores late 
   const job = await h.create();
   for (let index = 0; index < 200 && !release; index += 1) await delay(10);
   assert.ok(release, "first image request started");
+  return { h, job, signal, release };
+}
+
+test("Vite-order module reload takes ownership before recovery and ignores late old-generation output", async (t) => {
+  const { h, job, signal, release } = await suspendedEdit(t);
   await symlink(h.dataDir, path.join(h.root, "alias-data"));
   // Vite creates/configures its replacement before closing the old instance.
   // A fresh module and symlinked root must still find the same process owner.
@@ -411,14 +415,7 @@ test("new-before-old-close startup waits for an outstanding approval's atomic ma
 });
 
 test("concurrent ownership handoffs serialize and old close cannot unregister the active owner", async (t) => {
-  let signal;
-  const h = await harness(t, { edit: async (_, options) => {
-    signal = options.signal;
-    return new Promise(() => {});
-  } });
-  await h.create();
-  for (let index = 0; index < 200 && !signal; index += 1) await delay(10);
-  assert.ok(signal);
+  const { h, signal } = await suspendedEdit(t);
   const [second, third] = await Promise.all([h.makePlugin({ freshModule: true }), h.makePlugin({ freshModule: true })]);
   await Promise.all([second.configResolved({ root: h.root }), third.configResolved({ root: h.root })]);
   assert.equal(signal.aborted, true);
@@ -435,14 +432,7 @@ test("concurrent ownership handoffs serialize and old close cannot unregister th
 });
 
 test("ownership and disposal remain independent for different data directories", async (t) => {
-  let signal;
-  const first = await harness(t, { edit: async (_, options) => {
-    signal = options.signal;
-    return new Promise(() => {});
-  } });
-  await first.create();
-  for (let index = 0; index < 200 && !signal; index += 1) await delay(10);
-  assert.ok(signal);
+  const { h: first, signal } = await suspendedEdit(t);
   const second = await harness(t);
   assert.equal(signal.aborted, false);
   await second.restart({ viteOrder: true, freshModule: true });

@@ -175,8 +175,7 @@ test("cancellation prevents dispatch and propagates during work without an assis
   await assert.rejects(before.run(), /Shopping cancelled/);
   assert.equal(before.requests.length, 0);
   const during = await harness(t);
-  let started;
-  const dispatched = new Promise(resolve => { started = resolve; });
+  const { promise: dispatched, resolve: started } = Promise.withResolvers();
   const pending = during.run({ fetch: async (_, init) => {
     started();
     await new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true }));

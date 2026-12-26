@@ -27,6 +27,9 @@ export function validateShoppingContext(value, notes) {
   return { candidateFocus: value.candidateFocus, functionalRequirements: [...new Set(value.functionalRequirements)] };
 }
 
+export const confidentChoice = answer => answer?.type === "choice" && answer.confidence >= .75
+  && answer.probabilities?.find(row => row.value === answer.choice)?.probability >= .75 ? answer.choice : "unclear";
+
 export function shoppingDecisionLead(decision) {
   if (decision.state === "unavailable") return "The recommendation check couldn’t finish; a confident verdict is not available.";
   return {

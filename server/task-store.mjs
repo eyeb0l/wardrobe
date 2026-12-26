@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "../scripts/storage-fs.mjs";
 import { DATA_ROOT } from "./plugins.mjs";
 
@@ -11,7 +10,7 @@ export const readTask = async (id) => JSON.parse(await readFile(taskPath(id), "u
 export const saveTask = async (task) => writeFile(taskPath(task.id), JSON.stringify(task));
 
 export async function createTask(payload) {
-  const task = { id: payload.taskId || randomUUID(), payload, state: "pending", step: 0, createdAt: new Date().toISOString() };
+  const task = { id: payload.taskId, payload, state: "pending", step: 0, createdAt: new Date().toISOString() };
   await mkdir(TASKS, { recursive: true });
   await writeFile(taskPath(task.id), JSON.stringify(task), { flag: "wx" });
   return task;
