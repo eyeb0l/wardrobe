@@ -11,8 +11,17 @@ export const WEATHER_BATCH = 6;
 
 async function post(path, body, signal) {
   const response = await fetch(path, { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw Object.assign(new Error(uiErrorMessage(result.error, 'The request could not be completed. Please try again.')), { status: response.status });
+  let result = null;
+  let unreadable = false;
+  try { result = await response.json(); }
+  catch { unreadable = true; }
+  if (!response.ok) {
+    const errorText = result && typeof result === 'object' ? result.error : undefined;
+    throw Object.assign(new Error(uiErrorMessage(errorText, 'The request could not be completed. Please try again.')), { status: response.status });
+  }
+  if (unreadable || !result || typeof result !== 'object') {
+    throw Object.assign(new Error('The weather response could not be read. Please refresh and try again.'), { uncertain: true });
+  }
   return result;
 }
 
@@ -142,15 +151,25 @@ export function OutfitWeather({ outfit, weather, hasApiKey, disabled = false, on
   const run = async (key, action) => {
     setBusy(key); setError('');
     try { await action(); }
-    catch (failure) { setError(uiErrorMessage(failure)); if (failure.status === 409) { setEditing(null); await onConflict?.(); } }
+    catch (failure) {
+      setError(uiErrorMessage(failure));
+      if (failure.status === 409) { setEditing(null); await onConflict?.(); }
+      else if (failure.uncertain) { await onConflict?.(); }
+    }
     finally { setBusy(''); }
   };
   const save = value => run('save', async () => {
     const saved = await post(`/api/outfits/${encodeURIComponent(outfit.id)}/weather`, { weather: value, expectedUpdatedAt: editing.expectedUpdatedAt });
+    if (saved.id !== outfit.id || !normalizeWeather(saved.weather)) {
+      throw Object.assign(new Error('The weather response was incomplete. Please refresh and try again.'), { uncertain: true });
+    }
     onSaved([saved]); setEditing(null);
   });
   const estimate = () => run('estimate', async () => {
     const result = await post('/api/outfits/weather/estimate', { outfitIds: [outfit.id] });
+    if (!Array.isArray(result.outfits) || result.outfits.some(item => typeof item?.id !== 'string' || !normalizeWeather(item.weather))) {
+      throw Object.assign(new Error('The weather response was incomplete. Please refresh and try again.'), { uncertain: true });
+    }
     if (result.outfits.length) onSaved(result.outfits);
     else { setError('This look changed or already has weather details. Showing the latest.'); await onConflict?.(); }
   });
@@ -165,7 +184,13 @@ export function OutfitWeather({ outfit, weather, hasApiKey, disabled = false, on
         {weather?.ready ? weather.days.map((day, index) => day ? <WeatherFitLine key={WEATHER_DAY_LABELS[index]} label={WEATHER_DAY_LABELS[index]} fit={weatherFit(outfit.weather, day)} /> : null) : null}
         <div className="outfit-weather-actions">
           <button type="button" className="outfit-text-button" onClick={() => { setEditing({ expectedUpdatedAt: outfit.weather?.updatedAt ?? null }); setError(''); }} disabled={locked}>Edit weather details</button>
-          <button type="button" className="outfit-text-button outfit-text-danger" onClick={() => run('clear', async () => { onSaved([await post(`/api/outfits/${encodeURIComponent(outfit.id)}/weather`, { weather: null, expectedUpdatedAt: outfit.weather.updatedAt })]); })} disabled={locked}>{busy === 'clear' ? 'Removing…' : 'Remove'}</button>
+          <button type="button" className="outfit-text-button outfit-text-danger" onClick={() => run('clear', async () => {
+            const saved = await post(`/api/outfits/${encodeURIComponent(outfit.id)}/weather`, { weather: null, expectedUpdatedAt: outfit.weather.updatedAt });
+            if (saved.id !== outfit.id || saved.weather) {
+              throw Object.assign(new Error('The weather response was incomplete. Please refresh and try again.'), { uncertain: true });
+            }
+            onSaved([saved]);
+          })} disabled={locked}>{busy === 'clear' ? 'Removing…' : 'Remove'}</button>
         </div>
       </> : <>
         <p className="outfit-small">No weather details yet. Add the temperatures and rain this look suits to match it to the forecast.</p>
@@ -197,6 +222,9 @@ export function WeatherBackfill({ outfits, hasApiKey, onSaved }) {
       try {
         const result = await post('/api/outfits/weather/estimate', { outfitIds: queue.slice(index, index + WEATHER_BATCH) }, active.signal);
         if (active.signal.aborted) return;
+        if (!Array.isArray(result.outfits) || !Array.isArray(result.skipped) || result.outfits.some(item => typeof item?.id !== 'string' || !normalizeWeather(item.weather))) {
+          throw new Error('The weather response was incomplete. Please refresh and try again.');
+        }
         onSaved(result.outfits);
         setRun(value => ({ ...value, done: value.done + result.outfits.length, skipped: value.skipped + result.skipped.length }));
       } catch (failure) {

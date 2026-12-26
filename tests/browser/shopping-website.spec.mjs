@@ -47,7 +47,7 @@ const test = base.extend({
   shopping: async ({ page }, use, testInfo) => {
     const health = { pageErrors: [], consoleErrors: [], failedRequests: [], httpErrors: [], unexpectedApi: [] };
     const allowedErrors = new Set();
-    const state = { imports: [], analyses: [], tryOns: [], wardrobeImports: [], importHandler: null, tryOnHandler: null };
+    const state = { imports: [], analyses: [], tryOns: [], gaps: [], wardrobeImports: [], importHandler: null, tryOnHandler: null, analyzeHandler: null, gapsHandler: null, wardrobe: structuredClone(wardrobe) };
     page.on('pageerror', error => health.pageErrors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') health.consoleErrors.push(message.text()); });
     page.on('requestfailed', request => {
@@ -61,7 +61,7 @@ const test = base.extend({
     await page.route('**/api/**', async route => {
     if (new URL(route.request().url()).pathname === '/api/outfits' && route.request().method() === 'GET') return route.fulfill({ json: { outfits: [] } });
       const path = new URL(route.request().url()).pathname;
-      if (path === '/api/import/wardrobe') return route.fulfill({ json: wardrobe });
+      if (path === '/api/import/wardrobe') return route.fulfill({ json: state.wardrobe });
       if (path === '/api/import/jobs' && route.request().method() === 'GET') return route.fulfill({ json: [] });
       if (path === '/api/import/jobs' && route.request().method() === 'POST') {
         const body = route.request().postDataJSON();
@@ -91,7 +91,17 @@ const test = base.extend({
       }
       if (path === '/api/shopping/analyze') {
         state.analyses.push(route.request().postDataJSON());
+        if (state.analyzeHandler) return state.analyzeHandler(route);
         return route.fulfill({ json: assessment });
+      }
+      if (path === '/api/shopping/gaps') {
+        state.gaps.push(route.request().postDataJSON());
+        if (state.gapsHandler) return state.gapsHandler(route);
+        return route.fulfill({ json: {
+          summary: 'A neutral knit would bridge your trousers and shirt.',
+          wardrobeCount: state.wardrobe.length,
+          suggestions: [{ name: 'Oatmeal cardigan', reason: 'Adds warmth over the shirt.', styleNotes: 'Wear open with everyday trousers.', itemIds: ['fixture-0', 'fixture-1'] }],
+        } });
       }
       health.unexpectedApi.push(path);
       return route.fulfill({ status: 500, json: { error: `Unexpected fixture request: ${path}` } });
@@ -347,12 +357,124 @@ test('replacing the selected reference photo removes its preview and assessment,
   await page.getByRole('button', { name: 'Check this piece', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Worth considering' })).toBeVisible();
   expect(shopping.analyses[0].modelReferenceVersion).toBe(reference.imageUrl);
+  // An unchanged refresh retains both preview and assessment with no extra paid requests.
+  await page.getByRole('button', { name: 'Refresh photos', exact: true }).click();
+  await expect(preview).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Worth considering' })).toBeVisible();
+  expect(shopping.analyses).toHaveLength(1);
+  expect(shopping.tryOns).toHaveLength(1);
   // A replacement keeps the reference's ID and changes its versioned image URL.
   shopping.state.reference = { ...reference, imageUrl: `${imageDataUrl}#replaced` };
   await page.getByRole('button', { name: 'Refresh photos', exact: true }).click();
   await expect(preview).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Worth considering' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Try it on', exact: true })).toBeEnabled();
+  expect(shopping.analyses).toHaveLength(1);
+  expect(shopping.tryOns).toHaveLength(1);
+});
+
+test('02-07: importing a different product with identical photo bytes clears the prior try-on, while failed or cancelled imports keep it', async ({ page, shopping }) => {
+  shopping.allowedErrors.add('/api/shopping/import-website:422');
+  await importProduct(page);
+  await page.getByRole('button', { name: 'Try it on', exact: true }).click();
+  const preview = page.getByRole('img', { name: 'AI preview of you wearing this piece', exact: true });
+  await expect(preview).toBeVisible();
+
+  // A failed replacement import preserves the existing try-on preview.
+  shopping.state.importHandler = route => { shopping.state.importHandler = null; return route.fulfill({ status: 422, json: { error: 'Product page unavailable.' } }); };
+  await page.getByRole('textbox', { name: 'Product URL', exact: true }).fill('https://shop.example/products/broken');
+  await page.getByRole('button', { name: 'Import link', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('Product page unavailable');
+  await expect(preview).toBeVisible();
+
+  // A cancelled replacement import preserves the existing try-on preview.
+  let releaseCancel;
+  const cancelGate = new Promise(resolve => { releaseCancel = resolve; });
+  shopping.state.importHandler = async route => { await cancelGate; shopping.state.importHandler = null; return route.fulfill({ json: { imageDataUrl, name: 'ignored.jpg', websiteSource: { ...source, name: 'Cancelled item' } } }); };
+  await page.getByRole('textbox', { name: 'Product URL', exact: true }).fill('https://shop.example/products/cancelled');
+  await page.getByRole('button', { name: 'Import link', exact: true }).click();
+  await page.getByRole('button', { name: 'Cancel import', exact: true }).click();
+  releaseCancel();
+  await expect(preview).toBeVisible();
+
+  // A successful import of a different product sharing the exact same JPEG bytes invalidates the old try-on.
+  const trousersSource = { ...source, url: 'https://shop.example/products/linen-trousers', name: 'Blue linen trousers' };
+  shopping.state.importHandler = route => { shopping.state.importHandler = null; return route.fulfill({ json: { imageDataUrl, name: 'Blue linen trousers.jpg', websiteSource: trousersSource } }); };
+  await page.getByRole('textbox', { name: 'Product URL', exact: true }).fill(trousersSource.url);
+  await page.getByRole('button', { name: 'Import link', exact: true }).click();
+  await expect(page.getByRole('heading', { name: trousersSource.name, exact: true })).toBeVisible();
+  await expect(preview).toHaveCount(0);
+  expect(shopping.tryOns).toHaveLength(1);
+});
+
+test('ex21-02: same-address cutout replacement invalidates Shopping suggestions and assessments without paid retries, while unchanged or modelled-only changes preserve them', async ({ page, shopping }) => {
+  // Give fixture items distinct cutout URLs and imageVersions.
+  shopping.state.wardrobe = shopping.state.wardrobe.map((item, i) => ({
+    ...item,
+    image: `/api/import/library/piece-${i}.png`,
+    thumbnail: `/api/import/library/piece-${i}.png`,
+    modeledImage: `/api/import/library/piece-${i}-modeled.png`,
+    imageVersions: { image: `cutout-v1-${i}`, modeledImage: `modeled-v1-${i}` },
+  }));
+  await page.route('**/api/import/library/*.png*', route => route.fulfill({ contentType: 'image/jpeg', body: jpeg }));
+  const firstRefresh = page.waitForResponse(r => new URL(r.url()).pathname === '/api/import/wardrobe');
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await firstRefresh;
+
+  // Run gap suggestions and an assessment.
+  await page.getByText('What’s missing?', { exact: true }).click();
+  await page.getByRole('button', { name: 'Find my gaps', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Oatmeal cardigan', exact: true })).toBeVisible();
+  await importProduct(page);
+  await page.getByRole('button', { name: 'Check this piece', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Worth considering', exact: true })).toBeVisible();
+  expect(shopping.gaps).toHaveLength(1);
+  expect(shopping.analyses).toHaveLength(1);
+  // Request body keeps existing metadata shape (no imageVersions leaked).
+  expect(shopping.gaps[0].wardrobeItems[0].imageVersions).toBeUndefined();
+  expect(shopping.analyses[0].wardrobeItems[0].imageVersions).toBeUndefined();
+
+  // Unchanged refresh & modelled-photo-only change preserve both results with no extra paid calls.
+  shopping.state.wardrobe = shopping.state.wardrobe.map((item, i) => i === 0
+    ? { ...item, imageVersions: { ...item.imageVersions, modeledImage: 'modeled-v2-0' } }
+    : item);
+  const modeledRefresh = page.waitForResponse(r => new URL(r.url()).pathname === '/api/import/wardrobe');
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await modeledRefresh;
+  await expect(page.getByRole('heading', { name: 'Oatmeal cardigan', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Worth considering', exact: true })).toBeVisible();
+
+  // Same-address cutout replacement with unchanged metadata hides both stale results without retrying.
+  shopping.state.wardrobe = shopping.state.wardrobe.map((item, i) => i === 0
+    ? { ...item, imageVersions: { ...item.imageVersions, image: 'cutout-v2-0' } }
+    : item);
+  const cutoutRefresh = page.waitForResponse(r => new URL(r.url()).pathname === '/api/import/wardrobe');
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await cutoutRefresh;
+  await expect(page.getByRole('heading', { name: 'Oatmeal cardigan', exact: true })).toHaveCount(0);
+  await expect(page.getByText('Your wardrobe has changed. Refresh suggestions for an updated shortlist.')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Worth considering', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('alert')).toContainText('Your wardrobe has changed. Check this piece again');
+  expect(shopping.gaps).toHaveLength(1);
+  expect(shopping.analyses).toHaveLength(1);
+
+  // During a delayed analysis response, a same-address cutout replacement rejects the stale result.
+  let releaseAnalyze;
+  const analyzeGate = new Promise(resolve => { releaseAnalyze = resolve; });
+  let startedAnalyze;
+  const analyzeStarted = new Promise(resolve => { startedAnalyze = resolve; });
+  shopping.state.analyzeHandler = async route => { startedAnalyze(); await analyzeGate; shopping.state.analyzeHandler = null; return route.fulfill({ json: assessment }); };
+  await page.getByRole('button', { name: 'Try again', exact: true }).click();
+  await analyzeStarted;
+  shopping.state.wardrobe = shopping.state.wardrobe.map((item, i) => i === 0
+    ? { ...item, imageVersions: { ...item.imageVersions, image: 'cutout-v3-0' } }
+    : item);
+  const midFlightRefresh = page.waitForResponse(r => new URL(r.url()).pathname === '/api/import/wardrobe');
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await midFlightRefresh;
+  releaseAnalyze();
+  await expect(page.getByRole('alert')).toContainText('Your wardrobe has changed. Check this piece again');
+  await expect(page.getByRole('heading', { name: 'Worth considering', exact: true })).toHaveCount(0);
 });
 
 test('Add to wardrobe hands an imported product link to the wardrobe import once', async ({ page, shopping }, testInfo) => {

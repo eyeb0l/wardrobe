@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Camera } from "@phosphor-icons/react";
 import { CARE_FIELDS, CARE_NOTES_LIMIT, careSummary } from "../shared/garment-care.mjs";
 import { IMAGE_ACCEPT, isImageUpload } from "./image-upload.mjs";
@@ -9,16 +9,23 @@ import "./care-label.css";
 
 // Care instructions are part of the item draft: a scan only fills the form,
 // and nothing is saved until the person reviews it and chooses Save.
-export function CareLabelEditor({ care, onChange }) {
+export function CareLabelEditor({ care, onChange, onScanningChange }) {
   const id = useId();
   const input = useRef(null);
   const scanVersion = useRef(0);
+  const careRef = useRef(care);
+  careRef.current = care;
   const [scanning, setScanning] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const value = care || {};
   const summary = careSummary(care);
   const set = (key, next) => onChange({ ...value, [key]: next || undefined });
+
+  useEffect(() => {
+    onScanningChange?.(scanning);
+    return () => onScanningChange?.(false);
+  }, [scanning, onScanningChange]);
 
   const scan = async file => {
     if (!file) return;
@@ -32,8 +39,9 @@ export function CareLabelEditor({ care, onChange }) {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ imageDataUrl: image.dataUrl }),
       });
       if (version !== scanVersion.current) return;
+      if (!read || typeof read !== "object" || Array.isArray(read)) throw new Error("The care label response was incomplete. Please try again.");
       // Fill what the label shows; leave anything it doesn't mention as it was.
-      onChange({ ...value, ...read });
+      onChange({ ...(careRef.current || {}), ...read });
       const count = Object.keys(read).filter(key => key !== "notes").length;
       setStatus(`Read ${count} ${count === 1 ? "instruction" : "instructions"} from the label. Check them, then save.`);
     } catch (error) {

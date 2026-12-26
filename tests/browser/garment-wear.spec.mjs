@@ -24,9 +24,9 @@ const test=base.extend({
   wardrobe:async({page,context},use,info)=>{
     const state={items:structuredClone(initial),outfits:structuredClone(saved),updates:[],failWrite:false,failRead:false,conflict:false,plans:[],plansRevision:"initial",posts:[],failCollection:false,garmentWears:[],wearPosts:[],removed:[],loseResponse:false};
     const health={errors:[],failedRequests:[],httpErrors:[]};
-    const expectedStatus=(status,url)=>[409,503].includes(status)&&['/api/import/wardrobe','/api/import/wardrobe/availability','/api/outfits/plans','/api/outfits','/api/outfits/garment-wears'].includes(new URL(url).pathname.replace(/\/garment-wears\/[^/]+\/remove$/, '/garment-wears'));
+    const expectedStatus=(status,url)=>[409,503].includes(status)&&['/api/import/wardrobe','/api/import/wardrobe/availability','/api/outfits/plans','/api/outfits','/api/outfits/garment-wears'].includes(new URL(url).pathname.replace(/\/garment-wears\/[^/]+\/remove$/, '/garment-wears').replace(/^\/api\/import\/wardrobe\/[^/]+$/, '/api/import/wardrobe'));
     page.on('pageerror',e=>health.errors.push(e.message));
-    page.on('console',m=>{if(m.type()==='error'&&!(/409 \(Conflict\)|503 \(Service Unavailable\)/.test(m.text())&&['/api/import/wardrobe','/api/import/wardrobe/availability','/api/outfits/plans','/api/outfits','/api/outfits/garment-wears'].includes(new URL(m.location().url||'http://test').pathname.replace(/\/garment-wears\/[^/]+\/remove$/, '/garment-wears'))))health.errors.push(m.text());});
+    page.on('console',m=>{if(m.type()==='error'&&!(/409 \(Conflict\)|503 \(Service Unavailable\)/.test(m.text())&&['/api/import/wardrobe','/api/import/wardrobe/availability','/api/outfits/plans','/api/outfits','/api/outfits/garment-wears'].includes(new URL(m.location().url||'http://test').pathname.replace(/\/garment-wears\/[^/]+\/remove$/, '/garment-wears').replace(/^\/api\/import\/wardrobe\/[^/]+$/, '/api/import/wardrobe'))))health.errors.push(m.text());});
     page.on('requestfailed',r=>{if(!r.failure()?.errorText.includes('ERR_ABORTED'))health.failedRequests.push(r.url());});
     page.on('response',r=>{if(r.status()>=400&&!expectedStatus(r.status(),r.url()))health.httpErrors.push(r.url());});
     await page.clock.setFixedTime(new Date('2026-10-23T12:00:00Z'));
@@ -80,6 +80,7 @@ const test=base.extend({
       const edit=p.match(/^\/api\/import\/wardrobe\/([^/]+)$/);
       if(edit&&method==='PATCH'){
         const body=route.request().postDataJSON(),item=state.items.find(i=>i.id===edit[1]);
+        if(!item||typeof body.revision!=='string'||body.revision!==item.revision)return route.fulfill({status:409,json:{error:'This item changed on another device. Refresh and try again.'}});
         Object.assign(item,body.changes,{revision:crypto.randomUUID()});return route.fulfill({json:item});
       }
       const wear=p.match(/^\/api\/outfits\/([^/]+)\/wears(?:\/([^/]+)\/remove)?$/);
@@ -282,4 +283,38 @@ test('without saved looks, logging works and a late focus read cannot replace a 
   releaseRead.resolve();await readFinished.promise;
   await expect(history(page).getByText('1 day logged · Last worn 23 Oct 2026',{exact:true})).toBeVisible();
   await expect(controls(page).getByRole('button',{name:'Worn today',exact:true})).toBeDisabled();
+});
+
+test('01-02: sending a logged garment to laundry inside its own editor keeps it clean, allows Undo/Close, and saves later edits with the new revision',async({page,wardrobe})=>{
+  await openNavy(page);
+  await controls(page).getByRole('button',{name:'Wore this today',exact:true}).click();
+  await expect(controls(page).getByRole('button',{name:'Undo',exact:true})).toBeVisible();
+  await controls(page).getByText('Send pieces to laundry (optional)',{exact:true}).click();
+  const laundry=controls(page).getByRole('group',{name:'Pieces for laundry',exact:true});
+  await laundry.getByRole('checkbox',{name:'Navy blouse',exact:true}).check();
+  await controls(page).getByRole('button',{name:'Send selected to laundry',exact:true}).click();
+  await expect(controls(page).getByText('1 piece sent to laundry.',{exact:true})).toBeVisible();
+
+  // Editor stays clean with the acknowledged laundry availability, and Undo stays enabled.
+  await expect(viewer(page).getByRole('combobox',{name:'Availability',exact:true})).toHaveValue('laundry');
+  await expect(viewer(page).getByRole('button',{name:'Close',exact:true})).toBeVisible();
+  await expect(controls(page).getByRole('button',{name:'Undo',exact:true})).toBeEnabled();
+
+  // Subsequent rename saves using the acknowledged laundry revision without 409.
+  await viewer(page).getByRole('textbox',{name:'Name',exact:true}).fill('Navy silk blouse');
+  await viewer(page).getByRole('button',{name:'Save',exact:true}).click();
+  await expect(viewer(page).getByText('Changes saved.',{exact:true})).toBeVisible();
+  expect(wardrobe.items.find(i=>i.id==='navy').name).toBe('Navy silk blouse');
+  expect(wardrobe.items.find(i=>i.id==='navy').availability).toBe('laundry');
+
+  // An unrelated remote revision arriving over unsaved edits is still NOT adopted.
+  await viewer(page).getByRole('textbox',{name:'Name',exact:true}).fill('Local draft name');
+  wardrobe.items.find(i=>i.id==='navy').name='Remote device edit';
+  wardrobe.items.find(i=>i.id==='navy').revision='remote-rev-2';
+  const refreshed=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/import/wardrobe'&&r.request().method()==='GET');
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await refreshed;
+  await viewer(page).getByRole('button',{name:'Save',exact:true}).click();
+  await expect(viewer(page).getByRole('alert')).toContainText('changed on another device');
+  await viewer(page).getByRole('button',{name:'Discard changes',exact:true}).click();
 });

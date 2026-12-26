@@ -33,8 +33,17 @@ async function request(path, options = {}) {
     ...options,
     headers: options.body ? { "Content-Type": "application/json", ...options.headers } : options.headers,
   });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw Object.assign(new Error(uiErrorMessage(result.error, "The request could not be completed. Please try again.")), { status: response.status });
+  let result = null;
+  let unreadable = false;
+  try { result = await response.json(); }
+  catch { unreadable = true; }
+  if (!response.ok) {
+    const errorText = result && typeof result === "object" ? result.error : undefined;
+    throw Object.assign(new Error(uiErrorMessage(errorText, "The request could not be completed. Please try again.")), { status: response.status });
+  }
+  if (unreadable || !result || typeof result !== "object") {
+    throw new Error("The response could not be read. Please refresh and try again.");
+  }
   return result;
 }
 
@@ -509,6 +518,9 @@ export function OutfitView({ collection, items = EMPTY_ITEMS, wardrobeLoading = 
     setActionError("");
     try {
       const job = await request(path, { method: "POST", body: JSON.stringify(body || {}) });
+      if (typeof job.id !== "string" || !Array.isArray(job.outfits)) {
+        throw new Error("The generation update could not be read. Please refresh and try again.");
+      }
       if (mounted.current) {
         // A focus refresh may have started while the mutation was in flight.
         resources.current.jobs.invalidate();
@@ -529,7 +541,11 @@ export function OutfitView({ collection, items = EMPTY_ITEMS, wardrobeLoading = 
     }
     finally { busy.current = false; ++mutationVersion.current; if (mounted.current) setBusyKey(""); }
   };
-  const closeModal = () => { setModal(null); setActionError(""); };
+  const closeModal = () => {
+    setModal(null);
+    setActionError("");
+    setActivityNotice((current) => current?.planConfirmed ? { ...current, planConfirmed: false } : current);
+  };
   const changeActivity = async (outfit, action, body) => {
     if (busy.current) return;
     busy.current = true;
@@ -537,11 +553,21 @@ export function OutfitView({ collection, items = EMPTY_ITEMS, wardrobeLoading = 
     collection.resource.invalidate();
     try {
       const saved = await request(`${API}/${encodeURIComponent(outfit.id)}/${action}`, { method: "POST", body: JSON.stringify(body) });
+      if (saved.id !== outfit.id || (action === "favourite" ? typeof saved.favourite !== "boolean" : !Array.isArray(saved.wearHistory))) {
+        throw new Error("The outfit update could not be read. Please refresh and try again.");
+      }
       if (!mounted.current) return;
       collection.resource.invalidate();
-      setOutfits((current) => current.map((item) => item.id === saved.id ? saved : item));
+      setOutfits((current) => current.map((item) => item.id === saved.id
+        ? (action === "favourite" ? { ...item, favourite: saved.favourite } : { ...item, wearHistory: saved.wearHistory })
+        : item));
       if (action === "wears") {
-        setActivityNotice({ outfitId: outfit.id, text: `Wear logged for ${formatWearDate(body.date)}.`, eventId: saved.wearHistory.find((event) => event.date === body.date)?.id });
+        setActivityNotice({
+          outfitId: outfit.id,
+          text: `Wear logged for ${formatWearDate(body.date)}.`,
+          eventId: saved.wearHistory.find((event) => event.date === body.date)?.id,
+          planConfirmed: Boolean(body.planDate),
+        });
         if (body.planDate && isActive.current) setModal({ type: "outfit", id: saved.id });
       }
       else setActivityNotice({ outfitId: outfit.id, text: action === "favourite" ? saved.favourite ? "Added to favourites." : "Removed from favourites." : "Wear removed." });
@@ -561,6 +587,9 @@ export function OutfitView({ collection, items = EMPTY_ITEMS, wardrobeLoading = 
     collection.resource.invalidate();
     try {
       const saved = await request(`${API}/${encodeURIComponent(outfit.id)}/remove`, { method: "POST", body: "{}" });
+      if (saved.id !== outfit.id || !saved.outfit || !Array.isArray(saved.plans) || typeof saved.plansRevision !== "string" || !Array.isArray(saved.garmentWears)) {
+        throw new Error("The outfit removal could not be read. Please refresh and try again.");
+      }
       if (!mounted.current) return;
       collection.resource.invalidate(); resources.current.config.invalidate();
       setOutfits(current => current.filter(item => item.id !== saved.id));
@@ -583,6 +612,9 @@ export function OutfitView({ collection, items = EMPTY_ITEMS, wardrobeLoading = 
     collection.resource.invalidate();
     try {
       const saved = await request(`${API}/${encodeURIComponent(outfit.id)}/restore`, { method: "POST", body: "{}" });
+      if (!saved.outfit?.id || !Array.isArray(saved.garmentWears)) {
+        throw new Error("The restored look could not be read. Please refresh and try again.");
+      }
       if (!mounted.current) return;
       collection.resource.invalidate(); resources.current.config.invalidate();
       setRemovedOutfits(current => current.filter(item => item.id !== saved.outfit.id));
@@ -607,9 +639,12 @@ export function OutfitView({ collection, items = EMPTY_ITEMS, wardrobeLoading = 
     collection.resource.invalidate();
     try {
       const saved = await request(`${API}/${encodeURIComponent(outfit.id)}/details`, { method: "POST", body: JSON.stringify({ ...body, expected }) });
+      if (saved.id !== outfit.id || typeof saved.name !== "string") {
+        throw new Error("The outfit update could not be read. Please refresh and try again.");
+      }
       if (!mounted.current) return {};
       collection.resource.invalidate();
-      setOutfits(current => current.map(item => item.id === saved.id ? saved : item));
+      setOutfits(current => current.map(item => item.id === saved.id ? { ...item, name: saved.name, reason: saved.reason } : item));
       setActivityNotice({ outfitId: saved.id, text: "Name and description saved." });
       return {};
     } catch (error) {
@@ -637,6 +672,9 @@ export function OutfitView({ collection, items = EMPTY_ITEMS, wardrobeLoading = 
     collection.resource.invalidate();
     try {
       const saved = await request(`${API}/${encodeURIComponent(source.id)}/variations`, { method: "POST", body: JSON.stringify(body) });
+      if (typeof saved.id !== "string" || !Array.isArray(saved.garmentIds)) {
+        throw new Error("The saved variation could not be read. Please refresh and try again.");
+      }
       if (!mounted.current) return;
       collection.resource.invalidate(); resources.current.config.invalidate();
       setOutfits(current => [...current.filter(item => item.id !== saved.id), saved]);
@@ -650,29 +688,42 @@ export function OutfitView({ collection, items = EMPTY_ITEMS, wardrobeLoading = 
     if (!updated.length) return;
     collection.resource.invalidate();
     const byId = new Map(updated.map((outfit) => [outfit.id, outfit]));
-    setOutfits((current) => current.map((item) => byId.get(item.id) || item));
+    setOutfits((current) => current.map((item) => {
+      const next = byId.get(item.id);
+      if (!next) return item;
+      if (next.weather) return { ...item, weather: next.weather };
+      const { weather: _removed, ...rest } = item;
+      return rest;
+    }));
   };
   const recoverWeather = async () => { collection.resource.invalidate(); await refreshCollection().catch(() => {}); };
   const openWeatherLocation = () => { setActionError(""); setModal({ type: "weather-location" }); };
   const openWeatherBackfill = () => { setActionError(""); setModal({ type: "weather-backfill" }); };
   const openPlan = (date, id, fromDate) => { setActionError(""); setModal({ type: "plan", date, id, fromDate, revision: plansRevision }); };
-  const savePlan = async (body) => {
+  const savePlan = async (body, initiatingModal = null) => {
     if (busy.current || loading || loadError || wardrobeLoading || wardrobeError) return;
     busy.current = true; setBusyKey("plan"); setActionError("");
     collection.resource.invalidate();
     try {
-      const saved = await request(`${API}/plans`, { method: "POST", body: JSON.stringify({ ...body, revision: modal?.type === "plan" ? modal.revision ?? plansRevision : plansRevision, timezoneOffset: new Date().getTimezoneOffset() }) });
+      const saved = await request(`${API}/plans`, { method: "POST", body: JSON.stringify({ ...body, revision: initiatingModal?.type === "plan" ? initiatingModal.revision ?? plansRevision : plansRevision, timezoneOffset: new Date().getTimezoneOffset() }) });
+      if (!Array.isArray(saved.plans) || typeof saved.plansRevision !== "string") {
+        throw new Error("The plan update could not be read. Please refresh and try again.");
+      }
       if (!mounted.current) return;
       collection.resource.invalidate();
       setPlans(saved.plans); setPlansRevision(saved.plansRevision);
-      if (isActive.current) setModal(null);
+      if (initiatingModal && isActive.current) {
+        setModal((current) => current === initiatingModal ? null : current);
+      }
     } catch (error) {
       if (mounted.current) {
         setActionError(uiErrorMessage(error));
         collection.resource.invalidate();
         await refreshCollection().catch(() => {});
         // A conflicted choice must be reopened against the refreshed plan.
-        if (error.status === 409 && isActive.current) setModal(null);
+        if (error.status === 409 && initiatingModal && isActive.current) {
+          setModal((current) => current === initiatingModal ? null : current);
+        }
       }
     } finally { busy.current = false; if (mounted.current) setBusyKey(""); }
   };
@@ -719,7 +770,7 @@ export function OutfitView({ collection, items = EMPTY_ITEMS, wardrobeLoading = 
     {previousJobs.length ? <details className="outfit-history"><summary>Previous generations <span>({previousJobs.length})</span></summary>{previousJobs.map((job) => <JobRow key={job.id} job={job} onOpen={openJob} />)}</details> : null}
     {removedOutfits.length ? <details className="outfit-history outfit-removed-looks"><summary>Removed looks <span>({removedOutfits.length})</span></summary>{removedOutfits.map((outfit) => <RemovedLookRow key={outfit.id} outfit={outfit} onOpen={id => { setActionError(""); setModal({ type: "removed", id }); }} />)}</details> : null}
     {active && modal?.type === "generate" ? <OutfitModal title="Generate outfits" className="outfit-generate-modal" onClose={closeModal}>{!config && refreshingConfig ? <p className="outfit-form-intro" role="status">Loading generation settings…</p> : <GenerateForm config={config} configError={configError} refreshing={refreshingConfig} onRefresh={refreshConfig} busy={!!busyKey} error={actionError} onSubmit={startGeneration} requiredGarmentId={modal.requiredGarmentId} itemsById={itemsById} onRemoveGarment={() => setModal({ type: "generate" })} />}</OutfitModal> : null}
-    {active && modal?.type === "plan" ? <OutfitModal className="outfit-plan-modal" title={modal.date === planningDays[0] ? "Plan for today" : "Plan for tomorrow"} onClose={closeModal}><PlanChooser key={`${modal.date}-${modal.id || ''}-${modal.fromDate || ''}`} date={modal.date} fromDate={modal.fromDate} initialId={modal.id} plans={plans} outfits={outfits} itemsById={itemsById} days={planningDays} busy={!!busyKey || availabilityBusy} unavailable={planUnavailable} error={actionError} onRefresh={refreshPlans} onSave={savePlan} weather={weather} /></OutfitModal> : null}
+    {active && modal?.type === "plan" ? <OutfitModal className="outfit-plan-modal" title={modal.date === planningDays[0] ? "Plan for today" : "Plan for tomorrow"} onClose={closeModal}><PlanChooser key={`${modal.date}-${modal.id || ''}-${modal.fromDate || ''}`} date={modal.date} fromDate={modal.fromDate} initialId={modal.id} plans={plans} outfits={outfits} itemsById={itemsById} days={planningDays} busy={!!busyKey || availabilityBusy} unavailable={planUnavailable} error={actionError} onRefresh={refreshPlans} onSave={body => savePlan(body, modal)} weather={weather} /></OutfitModal> : null}
     {active && modal?.type === "weather-location" ? <OutfitModal className="outfit-plan-modal" title={weather.location ? "Weather location" : "Add weather"} onClose={closeModal}><WeatherLocationForm weather={weather} onDone={closeModal} /></OutfitModal> : null}
     {active && modal?.type === "weather-backfill" ? <OutfitModal className="outfit-plan-modal" title="Add weather details" onClose={() => { closeModal(); void recoverWeather(); }}><WeatherBackfill outfits={outfits} hasApiKey={!!config?.hasApiKey} onSaved={saveWeather} /></OutfitModal> : null}
     {active && selectedOutfit ? <OutfitModal title={selectedOutfit.name} onClose={closeModal}><OutfitDetails outfit={selectedOutfit} itemsById={itemsById} visible={visible} activity={<><EditOutfitDetails key={`edit-${selectedOutfit.id}`} outfit={selectedOutfit} busy={!!busyKey || availabilityBusy} onSave={saveDetails} /><OutfitActivity key={selectedOutfit.id} outfit={selectedOutfit} itemsById={itemsById} busy={!!busyKey || availabilityBusy} error={actionError} notice={activityNotice} onChange={changeActivity} onAvailabilityChange={onAvailabilityChange} wardrobeError={wardrobeError} onRefreshWardrobe={onRefreshWardrobe}><div className="outfit-variation-actions">{planningDays.map((date, index) => <button key={date} type="button" className="outfit-secondary" disabled={!!busyKey || availabilityBusy || !!planUnavailable} onClick={() => openPlan(date, selectedOutfit.id)}>Plan for {index ? "tomorrow" : "today"}</button>)}<button type="button" className="outfit-secondary" disabled={!!busyKey} onClick={() => openVariation(selectedOutfit)}>Change one piece</button>{selectedOutfit.imageKind === "cutouts" && selectedOutfit.variationOf ? <button type="button" className="outfit-secondary" disabled={!!busyKey} onClick={() => openPhoto(selectedOutfit)}>{jobs.some(job => job.targetOutfitId === selectedOutfit.id && needsAttention(job)) ? "View photo progress" : "Create modelled photo"}</button> : null}</div></OutfitActivity><OutfitWeather key={`weather-${selectedOutfit.id}`} outfit={selectedOutfit} weather={weather} hasApiKey={!!config?.hasApiKey} disabled={!!busyKey || !!loadError} onSaved={saveWeather} onConflict={recoverWeather} /><RemoveOutfit key={`remove-${selectedOutfit.id}`} outfit={selectedOutfit} plannedDates={plans.filter(plan => plan.outfitId === selectedOutfit.id).map(plan => plan.date)} busy={!!busyKey || availabilityBusy} removing={busyKey === `remove-${selectedOutfit.id}`} onRemove={removeOutfit} /></>}>{discoveryConfig?.ready && selectedOutfit.imageKind !== "cutouts" ? <OwnedItemSwaps key={selectedOutfit.id} outfit={selectedOutfit} itemsById={itemsById} fingerprint={fingerprint} active={visible} onSelect={swap => openVariation(selectedOutfit, swap)} /> : null}</OutfitDetails></OutfitModal> : null}

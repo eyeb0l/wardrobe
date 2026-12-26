@@ -48,15 +48,31 @@ export function ReferencePhotos({ config, onChange, disabled = false }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ imageDataUrl: dataUrl, ...(reference?.imageUrl ? { previousImageUrl: reference.imageUrl } : {}) }),
       });
-      const value = await response.json().catch(() => ({}));
+      let value = null;
+      let unreadable = false;
+      try { value = await response.json(); }
+      catch { unreadable = true; }
       if (!response.ok) {
         // Another device changed the photos: show the current ones so the
         // next confirmation is made against what is actually saved.
         if (response.status === 409) {
-          const latest = await fetch("/api/import/config", { cache: "no-store" }).then((result) => result.ok ? result.json() : null).catch(() => null);
-          if (latest) { onChange(latest); setPending(null); }
+          const latest = await fetch("/api/import/config", { cache: "no-store" })
+            .then((result) => result.ok ? result.json() : null)
+            .catch(() => null);
+          if (latest && typeof latest === "object" && Array.isArray(latest.modelReferences)) {
+            onChange(latest);
+            setPending(null);
+          }
         }
-        throw new Error(uiErrorMessage(value.error, "The reference photo couldn’t be saved. Please try again."));
+        const errorText = value && typeof value === "object" ? value.error : undefined;
+        throw new Error(uiErrorMessage(errorText, "The reference photo couldn’t be saved. Please try again."));
+      }
+      if (unreadable || !value || typeof value !== "object" || !Array.isArray(value.modelReferences)) {
+        const latest = await fetch("/api/import/config", { cache: "no-store" })
+          .then((result) => result.ok ? result.json() : null)
+          .catch(() => null);
+        if (latest && typeof latest === "object" && Array.isArray(latest.modelReferences)) onChange(latest);
+        throw new Error("The reference photo response couldn’t be read. Check your saved photos and try again.");
       }
       onChange(value);
       const label = reference?.label || value.modelReferences?.find((item) => item.id === value.createdReferenceId)?.label || "New reference";

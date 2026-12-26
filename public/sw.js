@@ -1,8 +1,21 @@
 const CACHE = "open-wardrobe-shell-v1";
 const IMAGE_CACHE = "wardrobe-images-v1";
+const SHELL_CACHE_PREFIX = "open-wardrobe-shell-";
+const IMAGE_CACHE_PREFIX = "wardrobe-images-";
 const ACTIVE_CACHES = new Set([CACHE, IMAGE_CACHE]);
 const MAX_IMAGE_ENTRIES = 800;
 const SHELL = ["/", "/manifest.webmanifest"];
+
+const isWardrobeCache = (key) => key.startsWith(SHELL_CACHE_PREFIX) || key.startsWith(IMAGE_CACHE_PREFIX);
+
+function isCacheableShellResponse(response) {
+  const contentType = (response.headers?.get("content-type") || "").toLowerCase();
+  return response.ok
+    && !response.redirected
+    && response.type !== "opaque"
+    && response.type !== "opaqueredirect"
+    && contentType.startsWith("text/html");
+}
 
 async function trimImages(cache) {
   const keys = await cache.keys();
@@ -27,7 +40,11 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(Promise.all([
-    caches.keys().then((keys) => Promise.all(keys.filter((key) => !ACTIVE_CACHES.has(key)).map((key) => caches.delete(key)))),
+    caches.keys().then((keys) => Promise.all(
+      keys
+        .filter((key) => isWardrobeCache(key) && !ACTIVE_CACHES.has(key))
+        .map((key) => caches.delete(key)),
+    )),
   ]));
   self.clients.claim();
 });
@@ -52,9 +69,11 @@ self.addEventListener("fetch", (event) => {
 
   if (request.mode === "navigate") {
     event.respondWith(fetch(request).then((response) => {
-      const copy = response.clone();
-      caches.open(CACHE).then((cache) => cache.put(request, copy));
+      if (isCacheableShellResponse(response)) {
+        const copy = response.clone();
+        event.waitUntil(caches.open(CACHE).then((cache) => cache.put(request, copy)).catch(() => undefined));
+      }
       return response;
-    }).catch(() => caches.match(request).then((cached) => cached || caches.match("/"))));
+    }).catch(() => caches.open(CACHE).then((cache) => cache.match(request).then((cached) => cached || cache.match("/")))));
   }
 });
