@@ -1,6 +1,6 @@
 import { test as base, expect } from '@playwright/test';
-import { writeFile } from 'node:fs/promises';
 import sharp from 'sharp';
+import { healthOf, writeHealth } from './browser-health.mjs';
 
 const image = async (shape, color) => `data:image/png;base64,${(await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><rect width="400" height="400" fill="#f4f0e8"/><path d="${shape}" fill="${color}"/><path d="M200 90 V300" stroke="#fff" opacity=".12"/></svg>`)).png().toBuffer()).toString('base64')}`;
 const shirt = 'M140 65 L170 55 Q200 85 230 55 L260 65 L315 170 L265 195 L247 145 L252 335 Q200 350 148 335 L153 145 L135 195 L85 170Z';
@@ -15,12 +15,11 @@ const items = [
 const original = { id:'dinner', name:'Dinner by the river', occasion:['dinner','smart-casual'], garmentIds:['blouse','trousers'], image:navy, status:'accepted',reason:'Soft contrasts for a relaxed evening.' };
 const test = base.extend({
   wardrobe: async ({page,context},use,info) => {
-    const health = { errors:[], failedRequests:[], httpErrors:[] };
     const state = {outfits:[structuredClone(original)],jobs:[],posts:[], failSave:false, connected:true};
-    page.on('pageerror',e=>health.errors.push(e.message));
-    page.on('console',m=>{if(m.type()==='error'&&!m.text().includes('503 (Service Unavailable)'))health.errors.push(m.text());});
-    page.on('requestfailed',r=>{if(!r.failure()?.errorText.includes('ERR_ABORTED'))health.failedRequests.push(r.url());});
-    page.on('response',r=>{if(r.status()>=400&&r.status()!==503)health.httpErrors.push(r.url());});
+    const health = healthOf(page, {
+      allowConsole: m => m.text().includes('503 (Service Unavailable)'),
+      allowHttp: r => r.status() === 503,
+    });
     await context.addInitScript(()=>localStorage.setItem('wardrobe:welcome:v1','complete'));
     await context.route('**/api/**',async route=>{
       const p=new URL(route.request().url()).pathname, post=route.request().method()==='POST';
@@ -63,8 +62,7 @@ const test = base.extend({
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     expect(await page.locator('dialog[open]').evaluateAll(nodes=>nodes.every(n=>n.scrollWidth<=n.clientWidth+1))).toBe(true);
-    await writeFile(info.outputPath('browser-health.json'),JSON.stringify(health,null,2));
-    expect(health).toEqual({errors:[],failedRequests:[],httpErrors:[]});
+    await writeHealth(info, health);
   }
 });
 async function editor(page){

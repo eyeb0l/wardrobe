@@ -2,12 +2,14 @@ import { expect } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
-export function healthOf(page) {
+// Specs that provoke failures pass predicates for exactly the console messages
+// and HTTP responses they expect; anything else still fails writeHealth.
+export function healthOf(page, { allowConsole = () => false, allowHttp = () => false } = {}) {
   const health = { errors: [], failedRequests: [], httpErrors: [] };
   page.on('pageerror', e => health.errors.push(e.message));
-  page.on('console', m => { if (m.type() === 'error') health.errors.push(m.text()); });
+  page.on('console', m => { if (m.type() === 'error' && !allowConsole(m)) health.errors.push(m.text()); });
   page.on('requestfailed', r => { if (!r.failure()?.errorText.includes('ERR_ABORTED')) health.failedRequests.push(r.url()); });
-  page.on('response', r => { if (r.status() >= 400) health.httpErrors.push(r.url()); });
+  page.on('response', r => { if (r.status() >= 400 && !allowHttp(r)) health.httpErrors.push(r.url()); });
   return health;
 }
 

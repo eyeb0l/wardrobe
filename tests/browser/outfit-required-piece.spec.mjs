@@ -1,7 +1,6 @@
 import { test as base, expect } from '@playwright/test';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
 import sharp from 'sharp';
+import { healthOf, writeHealth } from './browser-health.mjs';
 
 const artwork = async (color, bottom = false) => `data:image/png;base64,${(await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="300" height="360"><path d="${bottom ? 'M90 40 H210 L230 320 H165 L150 160 L135 320 H70 Z' : 'M100 55 L125 40 Q150 80 175 40 L200 55 L245 220 L205 235 L190 135 L195 295 Q150 310 105 295 L110 135 L95 235 L55 220 Z'}" fill="${color}" stroke="#191919" stroke-opacity=".2" stroke-width="2"/><path d="M150 75 V290" stroke="#ffffff" stroke-opacity=".2" stroke-width="2"/>${bottom ? '' : [100,135,170,205,240].map(y => `<circle cx="150" cy="${y}" r="3" fill="#bdb5a5"/>`).join('')}</svg>`)).png().toBuffer()).toString('base64')}`;
 const items = await Promise.all([
@@ -13,12 +12,8 @@ const items = await Promise.all([
 ].map(async ([id, name, part, color]) => ({ id, name, part, color, tags: [], revision: id, image: await artwork(color, part === 'lowerbody') })));
 const test = base.extend({
   wardrobe: async ({ page }, use, info) => {
-    const health = { errors: [], failedRequests: [], httpErrors: [] };
     const state = { posts: [], unavailable: false, exhausted: false, configDelay: 0 };
-    page.on('pageerror', e => health.errors.push(e.message));
-    page.on('console', m => { if (m.type() === 'error') health.errors.push(m.text()); });
-    page.on('requestfailed', r => { if (!r.failure()?.errorText.includes('ERR_ABORTED')) health.failedRequests.push(r.url()); });
-    page.on('response', r => { if (r.status() >= 400) health.httpErrors.push(r.url()); });
+    const health = healthOf(page);
     await page.addInitScript(() => localStorage.setItem('wardrobe:welcome:v1', 'complete'));
     await page.route('**/api/**', async route => {
       const p = new URL(route.request().url()).pathname;
@@ -46,9 +41,7 @@ const test = base.extend({
     await expect(page).toHaveTitle('Open Wardrobe');
     await expect(page.locator('.gallery-item')).toHaveCount(5);
     await use(state);
-    await mkdir(dirname(info.outputPath('browser-health.json')), { recursive: true });
-    await writeFile(info.outputPath('browser-health.json'), JSON.stringify(health, null, 2));
-    expect(health).toEqual({ errors: [], failedRequests: [], httpErrors: [] });
+    await writeHealth(info, health);
   },
 });
 const openPiece = async page => {
