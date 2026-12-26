@@ -196,6 +196,35 @@ test('use the device location, recover from a forecast failure and stop using we
   expect(await page.evaluate(() => localStorage.getItem('wardrobe:weather:v1'))).toBeNull();
 });
 
+test('stopping weather in one tab prevents a second tab from re-fetching or restoring coordinates', async ({ page, context, wardrobe }) => {
+  await page.evaluate(storedLocation, london);
+  await page.reload();
+  await expect(panel(page).getByRole('group', { name: /^Today: Rain/ })).toBeVisible();
+  const second = await context.newPage();
+  await second.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.hostname === 'api.open-meteo.com') {
+      wardrobe.forecastRequests.push(url);
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify(forecastBody) });
+    }
+    return route.continue();
+  });
+  await second.goto('/outfits');
+  await expect(panel(second).getByRole('group', { name: /^Today: Rain/ })).toBeVisible();
+  const beforeStop = wardrobe.forecastRequests.length;
+  // Stop weather in tab A; tab B should clear immediately and never re-request or restore storage on focus.
+  await page.bringToFront();
+  await panel(page).getByRole('button', { name: 'Change weather location, currently London' }).click();
+  await page.getByRole('dialog', { name: 'Weather location' }).getByRole('button', { name: 'Stop using weather' }).click();
+  await expect(panel(page).getByRole('button', { name: 'Add location' })).toBeVisible();
+  await second.bringToFront();
+  await second.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(panel(second).getByRole('button', { name: 'Add location' })).toBeVisible();
+  expect(wardrobe.forecastRequests.length).toBe(beforeStop);
+  expect(await second.evaluate(() => localStorage.getItem('wardrobe:weather:v1'))).toBeNull();
+  await second.close();
+});
+
 test('add weather details by hand, estimate the rest in batches and recover from an estimate error', async ({ page, wardrobe }, info) => {
   wardrobe.hasApiKey = true;
   wardrobe.outfits.push(...Array.from({ length: 6 }, (_, index) => ({ ...structuredClone(saved[1]), id: `extra-${index + 1}`, name: `Extra look ${index + 1}`, weather: undefined, wearHistory: [] })));

@@ -2,7 +2,8 @@ import { validateJob } from './outfit-storage.mjs';
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const STAGE_STATUSES = new Set(['pending', 'queued', 'processing', 'review', 'ready', 'approved', 'rejected', 'failed']);
-const ACTIVE_STAGES = new Set(['pending', 'queued', 'processing']);
+const GARMENT_STAGE_STATUSES = new Set([...STAGE_STATUSES, 'cleaning']);
+const ALWAYS_PAUSED_STAGES = new Set(['queued', 'processing', 'cleaning']);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 export const RESTORE_PAUSED_MESSAGE = 'Restored from backup. Generation is paused; review this job and retry explicitly to start a new paid request.';
 const invalid = (name, detail) => new Error(`Cannot safely restore ${name}: ${detail}`);
@@ -48,13 +49,20 @@ function prepareImport(bytes, name, id, timestamp) {
   for (const stageName of ['garment', 'modeled']) {
     if (!object(job.stages[stageName])) throw invalid(name, `missing ${stageName} stage.`);
   }
+  const cropApproved = !job.stages.crop || job.stages.crop.status === 'approved';
+  const garmentApproved = job.stages.garment.status === 'approved';
   let changed = false, paused = false;
   for (const [stageName, stage] of Object.entries(job.stages)) {
-    if (!['crop', 'garment', 'modeled'].includes(stageName) || !object(stage) || !STAGE_STATUSES.has(stage.status)) {
+    const validStatuses = stageName === 'garment' ? GARMENT_STAGE_STATUSES : STAGE_STATUSES;
+    if (!['crop', 'garment', 'modeled'].includes(stageName) || !object(stage) || !validStatuses.has(stage.status)) {
       throw invalid(name, `unsupported ${stageName} stage.`);
     }
     if (stage.attempts !== undefined && (!Number.isSafeInteger(stage.attempts) || stage.attempts < 0)) throw invalid(name, `invalid ${stageName} attempts.`);
-    if (stageName !== 'crop' && ACTIVE_STAGES.has(stage.status)) {
+    const resumablePending = stage.status === 'pending' && (
+      (stageName === 'garment' && cropApproved && !job.modeledReplacement)
+      || (stageName === 'modeled' && garmentApproved)
+    );
+    if (stageName !== 'crop' && (ALWAYS_PAUSED_STAGES.has(stage.status) || resumablePending)) {
       stage.status = 'failed';
       stage.error = RESTORE_PAUSED_MESSAGE;
       stage.updatedAt = timestamp;

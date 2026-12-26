@@ -228,11 +228,14 @@ export async function runDecisionEvaluation({ manifestPath, outDir, run = false,
   try { await mkdir(lock, { mode: 0o700 }); } catch { throw new EvaluationError("Evaluation output is locked. Verify the previous process stopped before clearing .runner-lock."); }
   try {
     const ledgerPath = path.join(outDir, "ledger.json");
-    const stored = await json(ledgerPath, null);
+    const MISSING = Symbol("missing");
+    const stored = await json(ledgerPath, MISSING);
+    const hasStored = stored !== MISSING;
+    if (hasStored) insist(object(stored), "Evaluation ledger is invalid; preserve and repair it before continuing.");
     const cases = schedule.map(({ input, evidence, metadata, ...item }) => item);
     const descriptor = { manifestHash, rubricHash, rubricVersion, model, threshold: IMAGE_CHECK_CONFIDENCE, endpointHash: hashEvidence(endpoint), pricing: selectedPricing, cases };
-    const ledger = stored || { version: 1, ...descriptor, maxCalls: maxCalls ?? null, attempts: {}, createdAt: now() };
-    if (stored) {
+    const ledger = hasStored ? stored : { version: 1, ...descriptor, maxCalls: maxCalls ?? null, attempts: {}, createdAt: now() };
+    if (hasStored) {
       insist(ledger.version === 1 && (ledger.rubricVersion ?? IMAGE_CHECK_VERSION) === rubricVersion && ledger.manifestHash === manifestHash && ledger.rubricHash === rubricHash && ledger.model === model
         && ledger.threshold === IMAGE_CHECK_CONFIDENCE
         && ledger.endpointHash === descriptor.endpointHash && hashEvidence(ledger.pricing) === hashEvidence(selectedPricing)

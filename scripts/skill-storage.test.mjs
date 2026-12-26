@@ -239,3 +239,72 @@ for (const target of ['local', 'cloud']) {
     assert.deepEqual(updated.filter(item => item.part === 'dresses').sort(compareWardrobeItems).map(item => item.id), ['destination', id]);
   });
 }
+
+test('--plan-only is rejected outside save-outfit-collection before any storage write', async t => {
+  const h = await setup(t);
+  const { parseSkillArgs } = await import('./skill-storage.mjs');
+  const { importClothesMain } = await import('./import-reviewed-clothes.mjs');
+  assert.throws(() => parseSkillArgs(['--target', 'local', '--plan-only']), /Unknown argument: --plan-only/);
+  assert.deepEqual(parseSkillArgs(['staged.json', '--target', 'local', '--plan-only'], { positional: true, allowPlanOnly: true }).planOnly, true);
+  const dataDir = h.root + '/plan-only-data';
+  await fs.mkdir(dataDir, { recursive: true });
+  await assert.rejects(importClothesMain(['--items', h.options.items, '--manifest', h.manifest, '--target', 'local', '--data-dir', dataDir, '--plan-only']), /Unknown argument: --plan-only/);
+  await assert.rejects(fs.stat(path.join(dataDir, 'library.json')), { code: 'ENOENT' });
+});
+
+for (const target of ['local', 'cloud']) {
+  test(`${target} reviewed reimport refuses a hidden tombstone in dry-run and real save without republishing PNGs`, async t => {
+    const h = await setup(t);
+    const selected = target === 'cloud' ? h.selected : await skillStorage({ target, repo: h.root, dataDir: h.root + '/tombstone-data' });
+    const options = { ...h.options, selected };
+    const saved = await importReviewedClothes(options);
+    const { id, assetName, modeledAssetName } = saved.items[0];
+    const library = path.join(selected.dataDir, 'library.json');
+    const importedDir = path.join(selected.dataDir, 'imported');
+    // Simulate app deletion: mark hidden tombstone and delete imported PNGs.
+    const markDeleted = async () => {
+      const records = JSON.parse(await selected.store.readFile(library, 'utf8')).map(item => item.id === id ? { ...item, hidden: true } : item);
+      await selected.store.writeFile(library, JSON.stringify(records));
+      await selected.store.rm(path.join(importedDir, assetName));
+      if (modeledAssetName) await selected.store.rm(path.join(importedDir, modeledAssetName));
+    };
+    if (target === 'cloud') await selected.store.withLease(markDeleted); else await markDeleted();
+    const before = await selected.store.readFile(library, 'utf8');
+    await assert.rejects(importReviewedClothes({ ...options, dryRun: true }), { status: 409 });
+    await assert.rejects(importReviewedClothes(options), { status: 409 });
+    assert.equal(await selected.store.readFile(library, 'utf8'), before);
+    await assert.rejects(selected.store.stat(path.join(importedDir, assetName)), { code: 'ENOENT' });
+    if (modeledAssetName) await assert.rejects(selected.store.stat(path.join(importedDir, modeledAssetName)), { code: 'ENOENT' });
+  });
+}
+
+test('cloud migration rejects a local job stuck in cleaning before uploading anything', async t => {
+  const { snapshotWardrobe } = await import('./migrate-to-cloud.mjs');
+  const h = await setup(t);
+  const dataDir = path.join(h.root, 'migrate-cleaning');
+  const jobDir = path.join(dataDir, 'jobs', '11111111-1111-4111-8111-111111111111');
+  await fs.mkdir(jobDir, { recursive: true });
+  await fs.writeFile(path.join(dataDir, 'library.json'), '[]');
+  await fs.writeFile(path.join(jobDir, 'job.json'), JSON.stringify({
+    id: '11111111-1111-4111-8111-111111111111',
+    status: 'active',
+    stages: {
+      crop: { status: 'approved' },
+      garment: { status: 'cleaning' },
+      modeled: { status: 'pending' },
+    },
+  }));
+  await assert.rejects(snapshotWardrobe(dataDir), /Generation is active/);
+  // Once settled in review, migration accepts it cleanly (preserving downstream pending placeholder).
+  await fs.writeFile(path.join(jobDir, 'job.json'), JSON.stringify({
+    id: '11111111-1111-4111-8111-111111111111',
+    status: 'active',
+    stages: {
+      crop: { status: 'approved' },
+      garment: { status: 'review' },
+      modeled: { status: 'pending' },
+    },
+  }));
+  const files = await snapshotWardrobe(dataDir);
+  assert.ok(files.some(file => file.name.endsWith('/job.json')));
+});

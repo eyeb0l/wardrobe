@@ -205,6 +205,12 @@ test('GPT-6 cache writes without a reported lifetime are bounded at the 12-hour 
   assert.equal(usageCost('gpt-6.1-terra', unknownWrites, retained).upperNanoUsd, (1000 * 2.5 + 100 * 5) * 1000);
   const ambiguous = usageCost('gpt-6.1-terra', knownWrites, retained);
   assert.deepEqual([ambiguous.exact, ambiguous.nanoUsd, ambiguous.lowerNanoUsd, ambiguous.upperNanoUsd], [false, null, (500 * 1 + 500 * 1.25 + 100 * 5) * 1000, (500 * 1 + 500 * 2.5 + 100 * 5) * 1000]);
+  // Explicit null ttl_12h_tokens is unreported, not known zero long writes; numeric 0 is known exact.
+  const nullLifetime = usageCost('gpt-6.1-terra', { ...knownWrites, input_tokens_details: { ...knownWrites.input_tokens_details, cache_write_tokens_details: { ttl_12h_tokens: null } } }, retained);
+  assert.deepEqual([nullLifetime.exact, nullLifetime.nanoUsd, nullLifetime.lowerNanoUsd, nullLifetime.upperNanoUsd], [false, null, (500 * 1 + 500 * 1.25 + 100 * 5) * 1000, (500 * 1 + 500 * 2.5 + 100 * 5) * 1000]);
+  const zeroLifetime = usageCost('gpt-6.1-terra', { ...knownWrites, input_tokens_details: { ...knownWrites.input_tokens_details, cache_write_tokens_details: { ttl_12h_tokens: 0 } } }, retained);
+  assert.deepEqual([zeroLifetime.exact, zeroLifetime.nanoUsd], [true, (500 * 1 + 500 * 1.25 + 100 * 5) * 1000]);
+  assert.equal(usageCost('gpt-6.1-terra', { ...knownWrites, input_tokens_details: { ...knownWrites.input_tokens_details, cache_write_tokens_details: { ttl_12h_tokens: 501 } } }, retained), null);
 });
 
 test('GPT-6 phases use explicit models and a separate ledger whose cap cannot be raised', async t => {

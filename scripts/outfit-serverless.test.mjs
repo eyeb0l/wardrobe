@@ -441,3 +441,110 @@ test("a hosted marked edit persists its marks across instances and uses them in 
   assert.ok(forms[1].has("markup"));
   assert.match(forms[1].get("prompt"), /Remove the zip\./);
 });
+
+test("overlapping hosted planners refuse duplicate base pairs before spending on a second image", async (t) => {
+  let markFirstEntered, releaseFirstPlan;
+  const firstEntered = new Promise(resolve => { markFirstEntered = resolve; });
+  const firstPlanReady = new Promise(resolve => { releaseFirstPlan = resolve; });
+  let planCalls = 0;
+  const h = await hostedHarness(t, {
+    plan: [plan(1)],
+    fetch: async (kind) => {
+      if (kind === "planning") {
+        planCalls += 1;
+        if (planCalls === 1) {
+          markFirstEntered();
+          await firstPlanReady;
+        }
+        return Response.json({ output_text: JSON.stringify({ outfits: [plan(1)] }) });
+      }
+      return Response.json({ data: [{ b64_json: h.output.toString("base64") }] });
+    },
+  });
+  const pluginA = await h.makePlugin();
+  const pluginB = await h.makePlugin();
+  const jobA = await h.create(pluginA, 1);
+  const taskA = h.scheduled[0];
+  const jobB = await h.create(pluginB, 1);
+  const taskB = h.scheduled[1];
+  // Start A's planning and wait until A is inside fetch (outsideLease), then let B commit the same pair.
+  const runA = pluginA.runTask(taskA);
+  await firstEntered;
+  const moreB = await pluginB.runTask(taskB);
+  assert.equal(moreB, true);
+  releaseFirstPlan();
+  const moreA = await runA;
+  assert.equal(moreA, false, "A fails plan commitment rather than scheduling a duplicate image");
+  const stateA = await h.request(pluginA, "GET", `${API}/jobs/${jobA.id}`);
+  assert.equal(stateA.status, "failed");
+  assert.match(stateA.error, /saved or queued while planning/i);
+  assert.equal(h.requests.filter(r => r === "image").length, 0);
+  // Only B proceeds to generate the image.
+  await pluginB.runTask(taskB);
+  assert.equal(h.requests.filter(r => r === "image").length, 1);
+});
+
+test("a failed hosted planner preserves another job retried into .open-jobs.json while it ran", async (t) => {
+  let markPlanAEntered, failPlanA;
+  const planAEntered = new Promise(resolve => { markPlanAEntered = resolve; });
+  const planAGate = new Promise((_, reject) => { failPlanA = reject; });
+  let calls = 0;
+  const h = await hostedHarness(t, {
+    plan: [plan(1)],
+    fetch: async (kind) => {
+      if (kind === "planning") {
+        calls += 1;
+        if (calls === 1) return Response.json({ error: { message: "boom" } }, { status: 500 });
+        if (calls === 2) {
+          markPlanAEntered();
+          await planAGate;
+        }
+        return Response.json({ output_text: JSON.stringify({ outfits: [plan(1)] }) });
+      }
+      return Response.json({ data: [{ b64_json: h.output.toString("base64") }] });
+    },
+  });
+  const pluginSetup = await h.makePlugin();
+  const jobB = await h.create(pluginSetup, 1);
+  await pluginSetup.runTask(h.scheduled[0]); // fails B -> B is now closed
+  const jobA = await h.create(pluginSetup, 1);
+  const taskA = h.scheduled[1];
+  await pluginSetup.closeBundle();
+
+  const workerA = await h.makePlugin();
+  const workerB = await h.makePlugin();
+  const runA = workerA.runTask(taskA); // A loads openIndex=[A], enters outsideLease
+  await planAEntered;
+  // While A is awaiting provider, B is retried via another writer (jobCount unchanged = 2, open = [A, B]).
+  await h.request(workerB, "POST", `${API}/jobs/${jobB.id}/retry`, {}, 202);
+  failPlanA(new Error("network down"));
+  await runA;
+
+  // Fresh instance must still discover B as open and pending.
+  const fresh = await h.makePlugin();
+  assert.deepEqual(fresh.pendingTasks().map(item => item.jobId), [jobB.id]);
+});
+
+test("stale outfit candidate approve/reject is rejected with 409 after an upload replaces the photo", async (t) => {
+  const h = await hostedHarness(t, { plan: [plan(1)] });
+  const plugin = await h.makePlugin();
+  const job = await h.create(plugin, 1);
+  const task = h.scheduled[0];
+  await plugin.runTask(task);
+  await plugin.runTask(task);
+  const initial = await h.request(plugin, "GET", `${API}/jobs/${job.id}`);
+  const outfit = initial.outfits[0];
+  const staleImage = outfit.image;
+  const uploadBytes = await sharp({ create: { width: 512, height: 512, channels: 3, background: "#446688" } }).jpeg().toBuffer();
+  const uploaded = await h.request(plugin, "POST", `${API}/jobs/${job.id}/outfits/${outfit.id}/upload`, {
+    imageDataUrl: `data:image/jpeg;base64,${uploadBytes.toString("base64")}`,
+  }, 200);
+  const freshImage = uploaded.outfits[0].image;
+  assert.notEqual(freshImage, staleImage);
+  // Stale approval and stale rejection both return 409.
+  await h.request(plugin, "POST", `${API}/jobs/${job.id}/outfits/${outfit.id}/approve`, { expectedImage: staleImage }, 409);
+  await h.request(plugin, "POST", `${API}/jobs/${job.id}/outfits/${outfit.id}/reject`, { expectedImage: staleImage }, 409);
+  // Fresh approval succeeds, and an idempotent retry of the already-accepted look still succeeds.
+  await h.request(plugin, "POST", `${API}/jobs/${job.id}/outfits/${outfit.id}/approve`, { expectedImage: freshImage }, 200);
+  await h.request(plugin, "POST", `${API}/jobs/${job.id}/outfits/${outfit.id}/approve`, { expectedImage: freshImage }, 200);
+});

@@ -344,7 +344,7 @@ function ReviewJob({ job, itemsById, busy, error, onAction, onRetryJob, visible 
         <div className="outfit-review-actions">
           {selected.status === "failed" ? <p className="outfit-error">{uiErrorMessage(selected.error, "This image couldn't be created. Retry to generate it again.")}</p> : null}
           {["planned", "generating"].includes(selected.status) ? <p className="outfit-small" role="status">{selected.status === "generating" ? "Creating this photo…" : "This photo is next in line."}</p> : null}
-          {canReview ? <><p className="outfit-small">Check your likeness, every piece, and the fit against the references.</p><ImageCheck endpoint={`${API}/jobs/${job.id}/outfits/${selected.id}/check`} fingerprint={JSON.stringify([job.updatedAt, selected.image, selected.status, [...itemsById.values()].map(item => [item.id, item.revision, item.image])])} enabled={imageChecksReady} active={visible} disabled={busy || cropping || running(job)} /><div className="outfit-action-row"><button className="outfit-primary" type="button" disabled={busy || cropping} onClick={() => onAction(job.id, selected.id, "approve")}><Check size={17} aria-hidden="true" />{job.targetOutfitId ? "Use this photo" : "Accept into collection"}</button><button className="outfit-secondary" type="button" disabled={busy || cropping} onClick={() => onAction(job.id, selected.id, "reject")}>Reject</button></div></> : null}
+          {canReview ? <><p className="outfit-small">Check your likeness, every piece, and the fit against the references.</p><ImageCheck endpoint={`${API}/jobs/${job.id}/outfits/${selected.id}/check`} fingerprint={JSON.stringify([job.updatedAt, selected.image, selected.status, [...itemsById.values()].map(item => [item.id, item.revision, item.image])])} enabled={imageChecksReady} active={visible} disabled={busy || cropping || running(job)} /><div className="outfit-action-row"><button className="outfit-primary" type="button" disabled={busy || cropping} onClick={() => onAction(job.id, selected.id, "approve", { expectedImage: selected.image })}><Check size={17} aria-hidden="true" />{job.targetOutfitId ? "Use this photo" : "Accept into collection"}</button><button className="outfit-secondary" type="button" disabled={busy || cropping} onClick={() => onAction(job.id, selected.id, "reject", { expectedImage: selected.image })}>Reject</button></div></> : null}
           {selected.status === "accepted" ? <p className="outfit-added"><Check size={17} aria-hidden="true" />{job.targetOutfitId ? "Photo added to your variation." : "Added to your collection."}</p> : null}
           {selected.status === "rejected" ? <p className="outfit-small">{job.targetOutfitId ? "Photo rejected. Your cutout variation is still saved." : "Rejected. This look is not in your collection."}</p> : null}
           {nextReview && ["accepted", "rejected"].includes(selected.status) ? <button className="outfit-secondary" type="button" onClick={() => select(nextReview.id)}>Next to review <ArrowRight size={16} aria-hidden="true" /></button> : null}
@@ -517,7 +517,16 @@ export function OutfitView({ collection, items = EMPTY_ITEMS, wardrobeLoading = 
         if (isActive.current && document.visibilityState !== "hidden") refreshConfig();
         await after?.(job);
       }
-    } catch (error) { if (mounted.current) setActionError(uiErrorMessage(error)); return false; }
+    } catch (error) {
+      if (mounted.current) {
+        setActionError(uiErrorMessage(error));
+        if (error.status === 409) {
+          resources.current.jobs.invalidate();
+          if (isActive.current && document.visibilityState !== "hidden") void resources.current.jobs.refresh({ force: true }).catch(() => {});
+        }
+      }
+      return false;
+    }
     finally { busy.current = false; ++mutationVersion.current; if (mounted.current) setBusyKey(""); }
   };
   const closeModal = () => { setModal(null); setActionError(""); };

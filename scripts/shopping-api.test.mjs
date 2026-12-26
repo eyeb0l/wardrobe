@@ -1111,3 +1111,26 @@ test("Try it on names a blocked stage without reflecting provider text, and reje
   output = () => Response.json({ data: [] });
   assert.match((await h.request("POST", "/api/shopping/try-on", tryOnBody(h), 502)).error, /usable preview/);
 });
+
+test("analyze and Try it on reject a stale modelReferenceVersion with 409 before any paid call", async (t) => {
+  const charges = [];
+  const h = await harness(t, { beforePaidCall: kind => { charges.push(kind); } });
+  const initialConfig = await h.request("GET", `${API}/config`);
+  const staleVersion = initialConfig.modelReferences[0].imageUrl;
+  // Replace the default reference file on disk (different size & mtime) without refreshing config.
+  const replacement = await sharp({ create: { width: 120, height: 160, channels: 3, background: "#315879" } }).png().toBuffer();
+  await writeFile(path.join(h.root, "identity.png"), replacement);
+  const analyzeRes = await h.analyze({ modelReferenceVersion: staleVersion }, 409);
+  assert.match(analyzeRes.error, /reference photo changed/i);
+  const tryOnRes = await h.request("POST", `${API}/try-on`, { ...tryOnBody(h), modelReferenceVersion: staleVersion }, 409);
+  assert.match(tryOnRes.error, /reference photo changed/i);
+  assert.deepEqual(charges, []);
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.imageRequests.length, 0);
+  // After refreshing config, the current version succeeds.
+  const refreshed = await h.request("GET", `${API}/config`);
+  const freshVersion = refreshed.modelReferences[0].imageUrl;
+  assert.notEqual(freshVersion, staleVersion);
+  await h.analyze({ modelReferenceVersion: freshVersion }, 200);
+  await h.request("POST", `${API}/try-on`, { ...tryOnBody(h), modelReferenceVersion: freshVersion }, 200);
+});

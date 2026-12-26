@@ -184,3 +184,23 @@ test('a saved look can be renamed and its description edited, but not from a sta
   await h.request('POST', `${API}/original-3/details`, { name: 'x', reason: '', expected: { name: 'Original 3', reason: 'Original styling' } }, 403, { origin: 'https://other.invalid' });
   assert.equal(h.requests.length, 0);
 });
+
+test('a stale direct garment-wear removal after look restoration is rejected and never drops wear history', async t => {
+  const h = await harness(t, { env: { OPENAI_API_KEY: '' } });
+  const worn = await h.request('POST', `${API}/original-1/wears`, { date: '2026-01-04' });
+  const wearId = worn.wearHistory[0].id;
+  // Remove look (moves wear into garmentWears), then restore look (returns wear to wearHistory).
+  await h.request('POST', `${API}/original-1/remove`, {});
+  await h.request('POST', `${API}/original-1/restore`, {});
+  // Stale tab still holding the moved Wardrobe entry tries to remove it.
+  await h.request('POST', `${API}/garment-wears/${wearId}/remove`, {}, 409);
+  // Removing the look a second time must still carry the wear back to garmentWears intact.
+  const removedAgain = await h.request('POST', `${API}/original-1/remove`, {});
+  assert.equal(removedAgain.garmentWears.some(entry => entry.id === wearId), true);
+  // Restoring again and restarting keeps the wear intact.
+  const restoredAgain = await h.request('POST', `${API}/original-1/restore`, {});
+  assert.equal(restoredAgain.outfit.wearHistory.some(entry => entry.id === wearId), true);
+  await h.restart();
+  const afterRestart = (await h.request('GET', API)).outfits.find(item => item.id === 'original-1');
+  assert.equal(afterRestart.wearHistory.some(entry => entry.id === wearId), true);
+});
