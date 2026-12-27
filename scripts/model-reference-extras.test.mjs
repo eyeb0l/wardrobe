@@ -40,4 +40,11 @@ test("numbered references ignore only missing lookups and propagate other storag
   assert.deepEqual(await resolve({ status: 404 }), []);
   await assert.rejects(resolve({ code: "EIO" }), { code: "EIO" });
   await assert.rejects(resolve({ status: 503 }), { status: 503 });
+  const remaining = await withStorage({
+    async containedFiles(directory, names) {
+      if (names.includes(photo(2).name)) throw Object.assign(new Error("missing"), { code: "ENOENT" });
+      return new Map(names.map(name => [name, `${directory}/${name}`]));
+    },
+  }, () => modelReferenceExtras("/data", [photo(2), photo(3)], "/data/default.png", null));
+  assert.deepEqual(remaining.map(reference => reference.id), ["model-reference-3"]);
 });

@@ -16,8 +16,15 @@ export async function modelReferenceExtras(dataDir, entries, defaultPath, defaul
   try {
     files = await containedFiles(dataDir, candidates.map(({ filename }) => filename));
   } catch (error) {
-    if (error.code === "ENOENT" || error.status === 404) return [];
-    throw error;
+    if (error.code !== "ENOENT" && error.status !== 404) throw error;
+    // Some adapters report a missing candidate by throwing instead of
+    // returning a partial map. Keep the other photos available in that case.
+    if (candidates.length === 1) return [];
+    files = new Map();
+    for (const { filename } of candidates) {
+      try { files.set(filename, (await containedFiles(dataDir, [filename])).get(filename)); }
+      catch (failure) { if (failure.code !== "ENOENT" && failure.status !== 404) throw failure; }
+    }
   }
   const extras = [];
   for (const { filename, number } of candidates) {
