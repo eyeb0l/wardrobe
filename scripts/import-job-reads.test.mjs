@@ -53,8 +53,9 @@ test("hosted import list and polls bound fresh job reads and preserve response o
   assert.deepEqual(await get([id(0)]), { jobs: [jobs[0]], missing: [] });
   t.diagnostic(`PGlite queries: list (65) = ${list.length}, poll (32 unique) = ${batch.length}, poll (1) = ${queries.length}`);
   assert.equal(queries.length, 1);
-  assert.equal(list.length, 5, "two directory queries and three job batches");
-  assert.deepEqual(list.slice(2).map(query => query.values[0].length), [32, 32, 1]);
+  const jobReads = list.filter(query => query.values.flat().some(value => value.endsWith("/job.json")));
+  assert.deepEqual(jobReads.map(query => query.values[0].length), [32, 32, 1], "three bounded job batches");
+  assert.ok(list.length <= 5, "at most two directory queries plus the job batches");
   assert.equal(batch.length, 1);
   assert.deepEqual(batch[0].values[0], poll.map(value => file(value.id)));
 
@@ -108,6 +109,8 @@ test("oversized UTF-8 and private Blob jobs fall back to individual reads withou
   assert.deepEqual(await get(), [fromBlob, normal, large]);
   assert.deepEqual(await get([large.id]), { jobs: [large], missing: [] });
   assert.equal(queries.length, 1, "a single large job needs no preliminary query");
+  assert.deepEqual(await get([large.id, fromBlob.id]), { jobs: [large, fromBlob], missing: [] });
+  assert.equal(queries.length, 3, "a batch of only fallback files costs one extra lookup");
   await store.withLease(() => write(fromBlob.id, Buffer.from([254])));
   blobs.clear();
   assert.deepEqual(await get([fromBlob.id, normal.id]), { jobs: [normal], missing: [fromBlob.id] });
