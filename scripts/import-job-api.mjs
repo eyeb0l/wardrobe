@@ -7,7 +7,7 @@ import { generationAttempt, finishGenerationAttempt, garmentTelemetry, manualTel
 import { readLibrary, withLibraryLock, publicLibraryItem, saveLibraryEdit, deleteLibraryItem, completeDeletedImportCleanup, migrateLibraryEdits, reorderLibrary, setLibraryAvailability, editableFields } from './wardrobe-library.mjs';
 import { resetOrderOnCategoryChange, WARDROBE_PARTS } from '../shared/wardrobe-order.mjs';
 import { randomUUID } from "node:crypto";
-import { copyFile, mkdir, readFile, readdir, realpath, rm, stat, writeFile, containedFiles } from "./storage-fs.mjs";
+import { copyFile, currentStorage, mkdir, readFile, readdir, realpath, rm, stat, writeFile, containedFiles } from "./storage-fs.mjs";
 import { decisionsConfig, hashEvidence } from "./decisions.mjs";
 import { checkDecisionImages } from "./decision-checks.mjs";
 import { decisionUsageLog } from "./decision-usage.mjs";
@@ -39,6 +39,7 @@ const DEFAULT_DETECTION_MODEL = "gpt-6.1-terra";
 const RETRY_VISION_MODEL = "gpt-6.1-sol";
 const RETRY_VISION_EFFORT = "medium";
 const DETECTION_OUTPUT_LIMIT = 16_384;
+const JOB_ID = /^[a-f0-9-]{36}$/i;
 const REQUEST_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const MAX_POLLED_JOBS = 32;
 
@@ -417,10 +418,18 @@ export function wardrobeImportApi(options = {}) {
     };
   }
 
+  const jobFile = (id) => path.join(jobsDir, id, "job.json");
   async function loadJob(id) {
-    if (!/^[a-f0-9-]{36}$/i.test(id)) return null;
-    try { return JSON.parse(await readFile(path.join(jobsDir, id, "job.json"), "utf8")); }
+    if (!JOB_ID.test(id)) return null;
+    try { return JSON.parse(await readFile(jobFile(id), "utf8")); }
     catch (error) { if (error.code === "ENOENT") return null; throw error; }
+  }
+
+  async function loadJobs(ids) {
+    const store = currentStorage();
+    if (!store?.readTextFiles || ids.length < 2) return Promise.all(ids.map(loadJob));
+    const texts = await store.readTextFiles(ids.map(jobFile));
+    return texts.map(text => text === null ? null : JSON.parse(text));
   }
 
   async function saveJob(job) {
@@ -628,7 +637,7 @@ export function wardrobeImportApi(options = {}) {
             await saveJob(current);
             bytes = await openAIEdit({ outsideLease: options.outsideLease, telemetry, beforePaidCall: beforeImageCall, timeoutMs, key, baseUrl: apiBaseUrl(), model: modeledModel, complexity: imageComplexity(setting, "modeled", modeledModel, { markup: true }), quality: setting("OPENAI_IMAGE_QUALITY", "high"), size: "1536x1024", images: [{ data: photo, name: "marked-photo.png" }, model, garment], markup, prompt: stage.generationPrompt });
           } else {
-            const otherJobs = await Promise.all((await readdir(jobsDir)).filter(id => /^[a-f0-9-]{36}$/i.test(id) && id !== current.id).map(id => loadJob(id)));
+            const otherJobs = await loadJobs((await readdir(jobsDir)).filter(id => JOB_ID.test(id) && id !== current.id));
             const recentSettings = [
               ...(await readLibrary(importedFile)).filter(item => !item.hidden).map(item => item.modeledSetting),
               ...otherJobs.filter(Boolean).sort((a, b) => (a.updatedAt || "").localeCompare(b.updatedAt || "")).map(job => job.stages?.modeled?.setting),
@@ -837,6 +846,28 @@ export function wardrobeImportApi(options = {}) {
     return { skipped: false, job: publicJob(job) };
   }
 
+  async function* recoveryJobs(entries) {
+    const store = currentStorage();
+    const ids = entries.filter(entry => entry.isDirectory() && REQUEST_ID.test(entry.name))
+      .map(entry => entry.name).sort((a, b) => a.localeCompare(b));
+    // Hold at most one inline batch and read larger files serially in ID
+    // order. A failed query must abort discovery, even for a later batch.
+    const batchSize = 32;
+    for (let start = 0; start < ids.length; start += batchSize) {
+      const batch = ids.slice(start, start + batchSize);
+      const texts = store?.readTextFiles && batch.length > 1
+        ? await store.readTextFiles(batch.map(jobFile), { inlineOnly: true }) : [];
+      for (const [i, id] of batch.entries()) {
+        const text = texts[i];
+        if (text === null) continue;
+        let job;
+        try { job = text === undefined ? await loadJob(id) : JSON.parse(text); }
+        catch (error) { if (error instanceof SyntaxError) continue; throw error; }
+        if (job?.id === id) yield job;
+      }
+    }
+  }
+
   async function pendingTasks() {
     if (!options.serverless) return [];
     const entries = await readdir(jobsDir, { withFileTypes: true }).catch((error) => {
@@ -844,12 +875,8 @@ export function wardrobeImportApi(options = {}) {
       throw error;
     });
     const tasks = [];
-    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      if (!entry.isDirectory() || !REQUEST_ID.test(entry.name)) continue;
-      let job;
-      try { job = await loadJob(entry.name); }
-      catch (error) { if (error instanceof SyntaxError) continue; throw error; }
-      if (!job || job.id !== entry.name || job.status !== "active" || !job.stages
+    for await (const job of recoveryJobs(entries)) {
+      if (job.status !== "active" || !job.stages
         || (job.generationId != null && !REQUEST_ID.test(job.generationId))
         || ["crop", "garment", "modeled"].some((name) => job.stages[name]?.status === "rejected")) continue;
       if (job.stages.crop && job.stages.crop.status !== "approved") continue;
@@ -1053,15 +1080,15 @@ export function wardrobeImportApi(options = {}) {
         if (!ids.length || ids.length > MAX_POLLED_JOBS || ids.some((id) => !REQUEST_ID.test(id))) {
           throw Object.assign(new Error(`Request between 1 and ${MAX_POLLED_JOBS} valid job IDs.`), { status: 400 });
         }
-        const loaded = await Promise.all(ids.map((id) => loadJob(id)));
+        const loaded = await loadJobs(ids);
         return json(res, 200, { jobs: loaded.filter(Boolean).map(publicJob), missing: ids.filter((id, index) => !loaded[index]) });
       }
       if (url.pathname === API_ROOT && req.method === "GET") {
         const ids = await readdir(jobsDir).catch((error) => {
-        if (error.code === "ENOENT") return [];
-        throw error;
-      });
-        const loadedJobs = (await Promise.all(ids.map((id) => loadJob(id)))).filter(Boolean);
+          if (error.code === "ENOENT") return [];
+          throw error;
+        });
+        const loadedJobs = (await loadJobs(ids.filter(id => JOB_ID.test(id)))).filter(Boolean);
         const hiddenJobs = loadedJobs.filter((job) => job.status === "complete" || job.stages.crop?.status === "rejected" || job.stages.garment.status === "rejected" || job.stages.modeled.status === "rejected");
         if (!options.serverless) await Promise.all(hiddenJobs.map((job) => rm(path.join(jobsDir, job.id), { recursive: true, force: true })));
         const jobs = loadedJobs.filter((job) => !hiddenJobs.includes(job)).sort((a, b) => a.createdAt.localeCompare(b.createdAt));

@@ -87,8 +87,94 @@ async function harness(t) {
     await store.writeFile(`${CLOUD_ROOT}/outfit-jobs/${value.id}/job.json`, JSON.stringify(value));
   });
   t.after(async () => { for (const instance of instances) await instance.closeBundle(); await pg.close(); });
-  return { store, png, manifest, records, queries, reads, makePlugin, request, reset, job, writeJob, freshStore: () => createCloudStore({ database, blob }) };
+  return { store, png, manifest, records, queries, reads, blobs, makePlugin, request, reset, job, writeJob, freshStore: () => createCloudStore({ database, blob }) };
 }
+
+const jobFile = id => `${CLOUD_ROOT}/outfit-jobs/${id}/job.json`;
+async function history(h, targetStore = h.store) {
+  h.reset();
+  const response = await h.request(`${API}/jobs`, { targetStore });
+  assert.equal(response.status, 200);
+  const reads = h.queries.filter(q => queriesMention([q], ['/job.json'])).map(q => q.values[0]);
+  return { response, reads, queries: h.queries.length };
+}
+
+test('hosted read-only history batches six-look jobs, retaining order and isolating a failed chunk', async t => {
+  const h = await harness(t);
+  for (let i = 0; i < 17; i++) {
+    const job = h.job();
+    job.count = 6;
+    job.internal.planningPrompt = 'private inventory '.repeat(2000);
+    job.outfits = Array.from({ length: 6 }, (_, j) => ({ ...job.outfits[0], id: `look-${j}`,
+      internal: { history: [{ attempt: 1, at: timestamp, model: 'test', prompt: 'generation '.repeat(300), references: ['top.png'] }] } }));
+    await h.writeJob(job);
+  }
+  const baseline = await history(h, { ...h.store, readTextFiles: undefined });
+  const batched = await history(h);
+  assert.deepEqual(batched.response, baseline.response);
+  assert.equal(batched.response.body.jobs.length, 17);
+  assert.equal(baseline.reads.length, 17);
+  const paths = batched.response.body.jobs.map(job => jobFile(job.id));
+  assert.deepEqual(batched.reads, [paths.slice(0, 8), paths.slice(8, 16), paths[16]]);
+  assert.equal(batched.queries, baseline.queries - 14);
+  t.diagnostic(`PGlite queries for 17 six-look jobs: ${baseline.queries} individual, ${batched.queries} batched`);
+
+  let calls = 0;
+  const failed = await history(h, { ...h.store, async readTextFiles(...args) {
+    if (++calls === 1) throw new Error('batch unavailable');
+    return h.store.readTextFiles(...args);
+  } });
+  assert.deepEqual(failed.response, baseline.response);
+  assert.deepEqual(failed.reads, [...paths.slice(0, 8), paths.slice(8, 16), paths[16]]);
+  h.reset();
+  assert.equal((await h.request(`${API}/config`)).status, 200);
+  assert.ok(!h.queries.some(q => queriesMention([q], ['/job.json']) && Array.isArray(q.values[0])));
+});
+
+test('history preserves per-file warnings and private Blob reads without retrying invalid JSON', async t => {
+  const h = await harness(t);
+  const ids = Array.from({ length: 6 }, () => randomUUID());
+  await h.store.withLease(async () => {
+    for (const id of [...ids, 'not-a-uuid']) await h.store.mkdir(`${CLOUD_ROOT}/outfit-jobs/${id}`);
+    await h.store.writeFile(jobFile(ids[0]), '{broken');
+    await h.store.writeFile(jobFile(ids[1]), JSON.stringify(h.job())); // mismatched ID
+    // ids[2] has no job.json.
+    await h.store.mkdir(jobFile(ids[3]));
+    await h.store.writeFile(jobFile(ids[4]), Buffer.from([255]));
+    h.blobs.set([...h.blobs.keys()].at(-1), Buffer.from(JSON.stringify(h.job(ids[4]))));
+    await h.store.writeFile(jobFile(ids[5]), JSON.stringify(h.job(ids[5])).padEnd(128 * 1024));
+  });
+  const batched = await history(h);
+  assert.equal(h.reads.length, 1);
+  assert.equal(batched.response.body.jobs.length, 2);
+  assert.equal(batched.response.body.warnings.length, 4);
+  assert.deepEqual(batched.reads[0], ids.map(jobFile).sort());
+  assert.deepEqual(batched.reads.slice(1).sort(), [jobFile(ids[3]), jobFile(ids[4])].sort());
+  const baseline = await history(h, { ...h.freshStore(), readTextFiles: undefined });
+  assert.deepEqual(batched.response, baseline.response);
+});
+
+test('all oversized history costs one extra query per non-singleton batch', async t => {
+  const h = await harness(t);
+  for (let i = 0; i < 10; i++) {
+    const job = h.job();
+    job.internal.planningPrompt = 'é'.repeat(65536);
+    await h.writeJob(job);
+  }
+  const baseline = await history(h, { ...h.store, readTextFiles: undefined });
+  let active = 0, peak = 0;
+  const batched = await history(h, { ...h.store, async readFile(...args) {
+    peak = Math.max(peak, ++active);
+    try { return await h.store.readFile(...args); }
+    finally { active--; }
+  } });
+  assert.equal(peak, 8);
+  assert.deepEqual(batched.response, baseline.response);
+  assert.equal(batched.response.body.jobs.length, 10);
+  assert.deepEqual(batched.reads.filter(Array.isArray).map(paths => paths.length), [8, 2]);
+  assert.equal(batched.queries, baseline.queries + 2);
+  t.diagnostic(`PGlite queries for 10 oversized jobs: ${baseline.queries} individual, ${batched.queries} batched`);
+});
 
 // A route that consistently fails would match its own baseline, so pin statuses too.
 async function measure(h, actions, checkQueries = () => {}) {
@@ -346,7 +432,9 @@ test('hosted writers and worker steps read only indexed open jobs, independent o
   const plugin = await writable();
   assert.equal((await call(plugin, 'GET', `${API}/config`)).body.availableCombinations, 0);
   assert.deepEqual(plugin.pendingTasks(), [scheduled.at(-1)]);
+  h.reset();
   assert.equal((await call(plugin, 'GET', `${API}/jobs`)).body.jobs.length, 44, 'history still lists every job');
+  assert.ok(!h.queries.some(q => queriesMention([q], ['/job.json']) && Array.isArray(q.values[0])), 'writers retain individual reads');
 
   // Jobs written without the index (restore, an older release) force a rebuild.
   const external = { ...h.job(), status: 'planning', outfits: [], internal: { cloudTaskId: randomUUID() } };
