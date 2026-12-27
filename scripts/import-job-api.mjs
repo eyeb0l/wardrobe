@@ -637,7 +637,7 @@ export function wardrobeImportApi(options = {}) {
             await saveJob(current);
             bytes = await openAIEdit({ outsideLease: options.outsideLease, telemetry, beforePaidCall: beforeImageCall, timeoutMs, key, baseUrl: apiBaseUrl(), model: modeledModel, complexity: imageComplexity(setting, "modeled", modeledModel, { markup: true }), quality: setting("OPENAI_IMAGE_QUALITY", "high"), size: "1536x1024", images: [{ data: photo, name: "marked-photo.png" }, model, garment], markup, prompt: stage.generationPrompt });
           } else {
-            const otherJobs = await Promise.all((await readdir(jobsDir)).filter(id => /^[a-f0-9-]{36}$/i.test(id) && id !== current.id).map(id => loadJob(id)));
+            const otherJobs = await loadJobs((await readdir(jobsDir)).filter(id => JOB_ID.test(id) && id !== current.id));
             const recentSettings = [
               ...(await readLibrary(importedFile)).filter(item => !item.hidden).map(item => item.modeledSetting),
               ...otherJobs.filter(Boolean).sort((a, b) => (a.updatedAt || "").localeCompare(b.updatedAt || "")).map(job => job.stages?.modeled?.setting),
