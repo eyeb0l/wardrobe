@@ -307,6 +307,22 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
       const row = await imageRow(file);
       return `blob-sha256:${blobDigest(row.blob_url)}`;
     },
+    // Like imageIdentity, resolve fresh paths and return full identities only.
+    // Preserve input order and duplicates. Missing paths yield undefined,
+    // existing non-images yield null so callers can distinguish the two.
+    async imageIdentities(files) {
+      const paths = files.map(canonical);
+      const unique = [...new Set(paths)];
+      const identities = new Map();
+      for (let offset = 0; offset < unique.length; offset += 512) {
+        const rows = await db.query("SELECT path, kind, blob_url FROM wardrobe_files WHERE path = ANY($1::text[])",
+          [unique.slice(offset, offset + 512)]);
+        for (const row of rows) {
+          identities.set(row.path, row.kind === "file" && row.blob_url ? `blob-sha256:${blobDigest(row.blob_url)}` : null);
+        }
+      }
+      return paths.map(file => identities.get(file));
+    },
     async initializeGarbageCollection() { await db.transaction(GC_SCHEMA_SQL.map(text => ({ text }))); },
     async collectGarbage(options = {}) {
       return store.withLease(async () => {
