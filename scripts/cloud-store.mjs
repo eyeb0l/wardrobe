@@ -301,6 +301,8 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
   };
   store = {
     root: CLOUD_ROOT,
+    // wardrobe_files only represents regular files and directories.
+    hasSymlinks: false,
     // Each writeFile replaces its row in one fenced statement.
     atomicWrites: true,
     async imageIdentity(file) {

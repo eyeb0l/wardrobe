@@ -28,7 +28,7 @@ async function harness(t, onQuery) {
   const write = (operation) => store.withLease(() => withStorage(store, operation));
   const read = (operation) => withStorage(store, operation);
   return {
-    pg, store, blobs, blobReads, write, read,
+    pg, database, store, blobs, blobReads, write, read,
     otherStore: () => createCloudStore({ database, blob }),
     task: (payload) => write(() => createTask(payload)),
     storedTask: (id) => read(() => readTask(id)),
@@ -402,12 +402,32 @@ test("hosted reference photos can be added and replaced in cloud storage from th
   const write = (...args) => h.write(() => call(...args));
   const read = (...args) => h.read(() => call(...args));
 
-  const empty = (await read("GET", "/api/import/config")).body;
+  const query = t.mock.method(h.database, "query");
+  const transaction = t.mock.method(h.database, "transaction");
+  async function config(scenario) {
+    query.mock.resetCalls();
+    transaction.mock.resetCalls();
+    const reads = h.blobReads.length;
+    const { status, body } = await read("GET", "/api/import/config");
+    assert.equal(status, 200);
+    assert.equal(h.blobReads.length, reads, "config never downloads reference images");
+    assert.equal(transaction.mock.callCount(), 0);
+    // One directory listing, plus one batched version lookup for any photos.
+    assert.ok(query.mock.callCount() <= (body.modelReferences.length ? 2 : 1), scenario);
+    t.diagnostic(`Hosted import config (${scenario}): ${query.mock.callCount()} queries`);
+    return body;
+  }
+
+  const empty = await config("empty");
   assert.equal(empty.hasModelReference, false);
+  assert.deepEqual(empty.modelReferences, []);
   assert.equal(empty.canSetDefaultReference, true, "the hosted default lives in cloud storage and can be set from the app");
   const created = await write("PUT", "/api/import/model-references/default", { imageDataUrl: await photo(600, 800, "#886655") });
   assert.equal(created.status, 200, JSON.stringify(created.body));
   assert.equal(created.body.hasModelReference, true);
+  const initial = await config("default");
+  assert.deepEqual(initial.modelReferences, created.body.modelReferences);
+  assert.match(initial.modelReferences[0].imageUrl, /\?v=[a-f0-9]{20}$/);
   const firstBlob = (await h.pg.query("SELECT blob_url FROM wardrobe_files WHERE path = $1", [`${CLOUD_ROOT}/model-reference.png`])).rows[0].blob_url;
   assert.ok(h.blobs.has(firstBlob));
 
@@ -417,6 +437,8 @@ test("hosted reference photos can be added and replaced in cloud storage from th
   const replaced = await write("PUT", "/api/import/model-references/default", { imageDataUrl: await photo(700, 700, "#335577"), previousImageUrl: current });
   assert.equal(replaced.status, 200, JSON.stringify(replaced.body));
   assert.notEqual(replaced.body.modelReferences[0].imageUrl, current);
+  assert.deepEqual((await config("replaced")).modelReferences, replaced.body.modelReferences);
+  assert.equal((await write("PUT", "/api/import/model-references/default", { imageDataUrl: await photo(600, 800, "#886655"), previousImageUrl: current })).status, 409);
   const secondBlob = (await h.pg.query("SELECT blob_url FROM wardrobe_files WHERE path = $1", [`${CLOUD_ROOT}/model-reference.png`])).rows[0].blob_url;
   assert.notEqual(secondBlob, firstBlob, "replacement writes a new private blob; cleanup retires the old one after its grace period");
   assert.equal((await sharp(h.blobs.get(secondBlob)).metadata()).width, 700);
@@ -426,7 +448,17 @@ test("hosted reference photos can be added and replaced in cloud storage from th
   const added = await write("POST", "/api/import/model-references", { imageDataUrl: await photo(512, 768, "#557733") });
   assert.equal(added.status, 201, JSON.stringify(added.body));
   assert.equal(added.body.createdReferenceId, "model-reference-2");
-  assert.deepEqual((await read("GET", "/api/import/config")).body.modelReferences.map(({ id, editable }) => [id, editable]), [["default", true], ["model-reference-2", true]]);
+  const numbered = await config("default and numbered");
+  assert.deepEqual(numbered.modelReferences.map(({ id, editable }) => [id, editable]), [["default", true], ["model-reference-2", true]]);
+  assert.match(numbered.modelReferences[1].imageUrl, /\?v=[a-f0-9]{20}$/);
+  await h.write(async () => {
+    await h.store.rm(`${CLOUD_ROOT}/model-reference.png`);
+    await mkdir(`${CLOUD_ROOT}/model-reference.png`);
+    await mkdir(`${CLOUD_ROOT}/model-reference-3.png`);
+  });
+  const numberedOnly = await config("numbered only");
+  assert.equal(numberedOnly.hasModelReference, false);
+  assert.deepEqual(numberedOnly.modelReferences, numbered.modelReferences.slice(1));
 });
 
 test('detached generation permits other saves, makes duplicate delivery wait, and reserves once', async t => {

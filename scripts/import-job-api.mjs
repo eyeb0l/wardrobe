@@ -316,20 +316,25 @@ export function wardrobeImportApi(options = {}) {
   const requestBody = (req) => body(req, 25 * 1024 * 1024, options.serverless);
 
   async function modelReferences() {
-    const references = [];
     const defaultPath = path.resolve(root, setting("WARDROBE_MODEL_REFERENCE", "data/model-reference.png"));
+    const store = currentStorage();
+    // Only the standard hosted default can be identified from the fresh listing
+    // alone. Other paths may alias a numbered reference or live outside dataDir.
+    const useListing = options.serverless && store?.hasSymlinks === false && store.root === dataDir && defaultReferenceWritable();
+    let hasDefault = false;
     let defaultReal = null;
-    try {
-      if ((await stat(defaultPath)).isFile()) {
-        defaultReal = await realpath(defaultPath).catch(() => defaultPath);
-        references.push({ id: "default", label: "Default", path: defaultPath });
-      }
-    } catch (error) { if (error.code !== "ENOENT") throw error; }
+    if (!useListing) {
+      try {
+        hasDefault = (await stat(defaultPath)).isFile();
+        if (hasDefault) defaultReal = await realpath(defaultPath).catch(() => defaultPath);
+      } catch (error) { if (error.code !== "ENOENT") throw error; }
+    }
     const entries = await readdir(dataDir, { withFileTypes: true }).catch((error) => {
       if (error.code === "ENOENT") return [];
       throw error;
     });
-    const realDataDir = await realpath(dataDir).catch(() => dataDir);
+    if (useListing) hasDefault = entries.some((entry) => entry.name === "model-reference.png" && entry.isFile());
+    const realDataDir = useListing ? dataDir : await realpath(dataDir).catch(() => dataDir);
     const extras = entries.flatMap((entry) => {
       const match = entry.name.match(/^model-reference-([1-9]\d*)\.png$/);
       const number = Number(match?.[1]);
@@ -338,7 +343,7 @@ export function wardrobeImportApi(options = {}) {
       if (!entry.isFile() || !Number.isSafeInteger(number) || number < 2 || file === defaultPath || (defaultReal && realFile === defaultReal)) return [];
       return [{ id: `model-reference-${number}`, label: `Reference ${number}`, path: file, number }];
     }).sort((a, b) => a.number - b.number);
-    return [...references, ...extras];
+    return hasDefault ? [{ id: "default", label: "Default", path: defaultPath }, ...extras] : extras;
   }
 
   async function resolveModelReference(id = "default") {
