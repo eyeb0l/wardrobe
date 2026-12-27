@@ -11,10 +11,10 @@ import { importReviewedClothes } from './import-reviewed-clothes.mjs';
 import { saveOutfitCollection } from './save-outfit-collection.mjs';
 import { testDatabase } from './test-helpers/cloud-fixtures.mjs';
 
-async function setup(t) {
+async function setup(t, onQuery) {
   const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'wardrobe-skill-test-')));
   t.after(()=>fs.rm(root,{recursive:true,force:true}));
-  const {pg,database}=testDatabase(t);
+  const {pg,database}=testDatabase(t,onQuery);
   const objects=new Map(), reads=[];
   const blob={put:async(name,bytes,opts)=>{assert.equal(opts.access,'private');const url='https://private.test/'+name;objects.set(url,Buffer.from(bytes));return {url};},
     get:async(url,opts)=>{reads.push(url);assert.equal(opts.access,'private');return {statusCode:200,stream:new Response(objects.get(url)).body};}};
@@ -308,11 +308,17 @@ test('skill snapshots omit deleted cutouts and cloud outfit saves reject hidden 
 });
 
 test('fresh skill snapshots reuse only hash-verified originals with a matching live immutable identity', async t => {
-  const h = await setup(t), first = h.root + '/first';
+  let queries = 0;
+  const h = await setup(t, (_, values) => { if (values[0] === CLOUD_ROOT + '/imported/old.png') queries++; });
+  const first = h.root + '/first';
+  queries = 0;
   await snapshotForSkill({...h.selected, out:first});
+  const coldQueries = queries;
   assert.equal(h.reads.length,2);
   h.reads.length=0;
+  queries = 0;
   const next=await snapshotForSkill({...h.selected,store:h.other(),out:h.root+'/next',reuse:first});
+  assert.deepEqual([coldQueries, queries], [4, 3], 'three fresh metadata checks per cutout plus one read on a cache miss');
   assert.equal(next.reusedImages,2);
   assert.equal(h.reads.length,0,'fresh cloud client reuses verified originals without Blob reads');
   await fs.writeFile(first+'/imported/old.png',Buffer.alloc(h.cutout.length));
@@ -344,13 +350,35 @@ test('snapshot reuse rejects escaping cache symlinks and detects replacement eve
   const safe=await snapshotForSkill({...h.selected,store:h.other(),out:h.root+'/safe',reuse:first});
   assert.equal(safe.reusedImages,1);assert.equal(h.reads.length,1);
   const cold=h.other();let checks=0;
-  const unstable={...cold,imageIdentity:async(file)=>{
+  const unstable={...cold,imageMetadata:undefined,imageIdentity:async(file)=>{
     const identity=await cold.imageIdentity(file);
     if(file.endsWith('/old.png')&&++checks===2)return 'blob-sha256:'+'0'.repeat(64);
     return identity;
   }};
   await assert.rejects(snapshotForSkill({...h.selected,store:unstable,out:h.root+'/unstable',reuse:h.root+'/safe'}),/changed during snapshot/);
   await assert.rejects(fs.stat(h.root+'/unstable/snapshot.json'),{code:'ENOENT'});
+});
+
+test('cloud snapshots detect an identity-only replacement at either recheck', async t => {
+  const h = await setup(t);
+  const source = CLOUD_ROOT + '/imported/old.png';
+  for (const check of [2, 3]) {
+    const first = h.root + '/first-' + check, out = h.root + '/unstable-' + check;
+    await snapshotForSkill({ ...h.selected, out: first });
+    let checks = 0;
+    const store = { ...h.store, async imageMetadata(file) {
+      if (file === source && ++checks === check) {
+        // Change the live Blob URL without changing either size or timestamp.
+        const url = 'https://private.test/replacement-' + check;
+        h.objects.set(url, h.cutout);
+        await h.pg.query('UPDATE wardrobe_files SET blob_url = $1 WHERE path = $2', [url, source]);
+      }
+      return h.store.imageMetadata(file);
+    } };
+    await assert.rejects(snapshotForSkill({ ...h.selected, store, out, reuse: first }),
+      check === 2 ? /Wardrobe changed during snapshot/ : /Wardrobe image changed during snapshot/);
+    await assert.rejects(fs.stat(out + '/snapshot.json'), { code: 'ENOENT' });
+  }
 });
 
 for (const target of ['local', 'cloud']) {

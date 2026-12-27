@@ -325,6 +325,10 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
       }
       return paths.map(file => identities.get(file));
     },
+    async imageMetadata(file) {
+      const row = await rowFor(file, "kind, size, updated_at, blob_url");
+      return { ...fileStat(row), identity: row.blob_url ? `blob-sha256:${blobDigest(row.blob_url)}` : undefined };
+    },
     async initializeGarbageCollection() { await db.transaction(GC_SCHEMA_SQL.map(text => ({ text }))); },
     async collectGarbage(options = {}) {
       return store.withLease(async () => {
