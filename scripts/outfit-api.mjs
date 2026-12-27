@@ -732,8 +732,12 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
     if (marked) {
       // The API applies marks to the first image, and they refer to this exact photo.
       try {
-        inputs.unshift({ file: await containedFile(path.join(jobsDir, job.id), marked.base), name: "marked-photo.png" });
-        markupBytes = await readFile(await containedFile(path.join(jobsDir, job.id), marked.file));
+        const files = await containedFiles(path.join(jobsDir, job.id), [marked.base, marked.file]);
+        const photo = files.get(marked.base);
+        const markup = files.get(marked.file);
+        if (!photo || !markup) throw new Error("Missing marked photo or markup");
+        inputs.unshift({ file: photo, name: "marked-photo.png" });
+        markupBytes = await readFile(markup);
       } catch { throw fail("The marked photo is no longer available. Mark it again or regenerate this photo.", 409); }
     }
     const previous = marked ? null : outfit.internal.previousImage;
