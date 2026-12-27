@@ -412,8 +412,8 @@ test("hosted reference photos can be added and replaced in cloud storage from th
     assert.equal(status, 200);
     assert.equal(h.blobReads.length, reads, "config never downloads reference images");
     assert.equal(transaction.mock.callCount(), 0);
-    // Directory check and listing, plus one batched version lookup for any photos.
-    assert.ok(query.mock.callCount() <= (body.modelReferences.length ? 3 : 2), scenario);
+    // One directory listing, plus one batched version lookup for any photos.
+    assert.ok(query.mock.callCount() <= (body.modelReferences.length ? 2 : 1), scenario);
     t.diagnostic(`Hosted import config (${scenario}): ${query.mock.callCount()} queries`);
     return body;
   }
