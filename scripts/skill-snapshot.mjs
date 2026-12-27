@@ -90,6 +90,10 @@ export async function snapshotForSkill({ target, dataDir, store, reference, out,
   await local.mkdir(resolvedOutput, { mode: 0o700 }); // Existing output is never overwritten.
   await local.mkdir(path.join(resolvedOutput, 'imported'), { mode: 0o700 });
   const fingerprints = [];
+  // Each cloud check captures the stat and immutable identity together. Keep
+  // the separate identity check for older adapters and files without a Blob.
+  const imageStat = file => store.imageMetadata?.(file) ?? store.stat(file);
+  const imageIdentity = (file, stat) => stat.identity ?? store.imageIdentity?.(file);
   let reusedImages = 0;
   for (const [name, source] of files) {
     if (target === 'local' && (name.startsWith('imported/') || /^model-reference-[1-9]\d*\.png$/.test(name))) {
@@ -99,9 +103,9 @@ export async function snapshotForSkill({ target, dataDir, store, reference, out,
         throw new Error(`Wardrobe image must be a regular file: ${name}`);
       }
     }
-    const before = await store.stat(source);
+    const before = await imageStat(source);
     if (!before.isFile()) throw new Error(`Wardrobe image must be a regular file: ${name}`);
-    const identity = await store.imageIdentity?.(source);
+    const identity = await imageIdentity(source, before);
     let bytes;
     const previous = reusable.get(name);
     if (identity && previous?.identity === identity) {
@@ -118,9 +122,9 @@ export async function snapshotForSkill({ target, dataDir, store, reference, out,
     }
     if (bytes) reusedImages++;
     else bytes = await store.readFile(source);
-    const after = await store.stat(source);
+    const after = await imageStat(source);
     if (!after.isFile() || before.size !== after.size || before.mtimeMs !== after.mtimeMs || bytes.length !== after.size
-      || identity !== await store.imageIdentity?.(source)) throw new Error('Wardrobe changed during snapshot; retry into a fresh directory.');
+      || identity !== await imageIdentity(source, after)) throw new Error('Wardrobe changed during snapshot; retry into a fresh directory.');
     await local.writeFile(path.join(resolvedOutput, name), bytes, { flag: 'wx', mode: 0o600 });
     fingerprints.push({ name, source, size: after.size, mtimeMs: after.mtimeMs, sha256: hash(bytes), identity });
   }
@@ -136,8 +140,8 @@ export async function snapshotForSkill({ target, dataDir, store, reference, out,
     : !currentLibrary.missing && initialLibrary.bytes.equals(currentLibrary.bytes);
   if (!libraryUnchanged || JSON.stringify(outfits) !== JSON.stringify(await withStorage(store, () => readManifest(resolvedDataDir)))) throw new Error('Wardrobe metadata changed during snapshot; retry into a fresh directory.');
   for (const file of fingerprints) {
-    const current = await store.stat(file.source);
-    if (!current.isFile() || current.size !== file.size || current.mtimeMs !== file.mtimeMs || file.identity !== await store.imageIdentity?.(file.source)) throw new Error('Wardrobe image changed during snapshot; retry into a fresh directory.');
+    const current = await imageStat(file.source);
+    if (!current.isFile() || current.size !== file.size || current.mtimeMs !== file.mtimeMs || file.identity !== await imageIdentity(file.source, current)) throw new Error('Wardrobe image changed during snapshot; retry into a fresh directory.');
   }
   await local.writeFile(path.join(resolvedOutput, 'library.json'), JSON.stringify(library, null, 2), { flag: 'wx', mode: 0o600 });
   await local.writeFile(path.join(resolvedOutput, 'outfits.json'), JSON.stringify(outfits, null, 2), { flag: 'wx', mode: 0o600 });
