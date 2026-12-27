@@ -758,6 +758,98 @@ test('expired cleanup resumes for free while an expired paid step is never repla
   assert.deepEqual(await executeCloudTask(task.id,0,options),{more:false});assert.equal(cleanups,1);
 });
 
+async function hostedImportJob(t) {
+  const { createHandler } = await import("../server/handler.mjs");
+  const id = randomUUID(), dir = `${CLOUD_ROOT}/jobs/${id}`, file = `${dir}/job.json`;
+  let reads = 0;
+  const h = await harness(t, (sql, values) => {
+    if (values[0] === file && /FROM wardrobe_files/.test(sql)) reads++;
+  });
+  const handler = createHandler({
+    store: h.store, enabled: () => true,
+    dispatch: async () => { throw new Error("Simulated dispatch failure"); },
+  });
+  const job = {
+    id, status: "active", internal: {}, detectionRetry: { id: randomUUID(), status: "review" },
+    stages: { crop: { status: "review" }, garment: { status: "pending", attempts: 0 }, modeled: { status: "pending" } },
+  };
+  await h.write(() => mkdir(dir, { recursive: true }));
+  const save = value => h.write(() => writeFile(file, JSON.stringify(value)));
+  async function call(action, { method = "POST", origin = "https://wardrobe.example", input = {} } = {}) {
+    const req = Object.assign(Readable.from(method === "POST" ? [JSON.stringify(input)] : []), {
+      method, url: `/api/import/jobs/${id}${action}`,
+      headers: { host: "wardrobe.example", "x-forwarded-proto": "https", origin, "content-type": "application/json" },
+    });
+    let body;
+    const res = { once() {}, off() {}, setHeader() {}, end(value) { this.writableEnded = true; body = JSON.parse(value); } };
+    reads = 0;
+    await handler(req, res);
+    return { status: res.statusCode, body, reads };
+  }
+  return { h, job, file, dir, save, call };
+}
+
+test("hosted import POST reuses only the current request's matching job after task and origin checks", async t => {
+  const { h, job, save, call } = await hostedImportJob(t);
+  const discard = origin => call("/detection/discard", { origin, input: { retryId: job.detectionRetry.id } });
+  const missing = await discard();
+  assert.deepEqual([missing.status, missing.reads], [404, 2]);
+  await save({ ...job, id: randomUUID(), detectionRetry: null });
+  const mismatch = await discard();
+  assert.deepEqual([mismatch.status, mismatch.reads], [409, 2]);
+
+  const task = await h.task({ kind: "import", jobId: job.id, stageName: "garment", taskId: randomUUID() });
+  await h.write(() => saveTask({ ...task, state: "running", activeUntil: new Date(Date.now() + 60_000).toISOString() }));
+  await save({ ...job, stages: { ...job.stages, garment: { ...job.stages.garment, taskId: task.id } } });
+  const active = await discard();
+  assert.deepEqual([active.status, active.reads], [409, 1]);
+  assert.match(active.body.error, /still being prepared/);
+  await save(job);
+  const denied = await discard("https://elsewhere.example");
+  assert.deepEqual([denied.status, denied.reads], [403, 1]);
+  const first = await discard();
+  assert.deepEqual([first.status, first.reads], [200, 1]);
+  assert.equal(first.body.detectionRetry, undefined);
+  const repeat = await discard();
+  assert.deepEqual([repeat.status, repeat.reads], [409, 1]);
+  assert.match(repeat.body.error, /no longer available/);
+  const get = await call("", { method: "GET" });
+  assert.deepEqual([get.status, get.reads], [200, 1]);
+  const remove = await call("", { method: "DELETE" });
+  assert.deepEqual([remove.status, remove.reads], [200, 2]);
+});
+
+test("hosted import POST reloads the queued job on dispatch failure", async t => {
+  const { h, job, file, save, call } = await hostedImportJob(t);
+  await save({ ...job, detectionRetry: null });
+  const result = await call("/stages/crop/approve");
+  assert.deepEqual([result.status, result.reads], [503, 2]);
+  const saved = JSON.parse(await h.store.readFile(file, "utf8"));
+  assert.equal(saved.stages.garment.status, "failed");
+  assert.equal((await h.storedTask(saved.stages.garment.taskId)).state, "failed");
+});
+
+test("hosted import POST checks the fresh revision after detached cleanup", async t => {
+  const { h, job, file, dir, save, call } = await hostedImportJob(t);
+  const png = await sharp({ create: { width: 64, height: 64, channels: 3, background: "#00ff00" } }).png().toBuffer();
+  await h.write(() => writeFile(`${dir}/source.png`, png));
+  delete job.detectionRetry;
+  job.stages.crop.status = "approved";
+  job.stages.garment = { status: "failed", attempts: 1, failedAssetUrl: "/source.png" };
+  await save(job);
+  const edited = JSON.stringify({ ...job, updatedAt: "edited" });
+  const detach = h.store.withoutLease.bind(h.store);
+  t.mock.method(h.store, "withoutLease", (work, validate) => detach(async () => {
+    const other = h.otherStore();
+    await other.withLease(() => other.writeFile(file, edited));
+    return work();
+  }, validate));
+  const result = await call("/stages/garment/cleanup-preview");
+  assert.deepEqual([result.status, result.reads], [409, 3]);
+  assert.match(result.body.error, /item changed/);
+  assert.equal(await h.store.readFile(file, "utf8"), edited);
+});
+
 test("hosted library shortcut returns 404 for missing originals and variants, 400 for malformed options and 503 for store failures", async (t) => {
   const { createHandler } = await import("../server/handler.mjs");
   const h = await harness(t);

@@ -69,6 +69,7 @@ export function createHandler({
     const store = requestStore();
     let plugin;
     const serve = () => withStorage(store, async () => {
+      let guardedImportJob;
       const jobMatch = pathname.match(/^\/api\/(import|outfits)\/jobs\/([a-f0-9-]{36})(?:\/|$)/i);
       if (!readOnly && jobMatch) {
         try {
@@ -79,6 +80,10 @@ export function createHandler({
             if (task?.state === "running" && Date.parse(task.activeUntil) > now()) {
               return json(res, 409, { error: "This item is still being prepared. Your other items remain available." });
             }
+          }
+          // The request still owns the writer through plugin setup and the initial route load.
+          if (kind === "import" && req.method === "POST" && !independentDecisions && job.id === jobMatch[2]) {
+            guardedImportJob = { pathname, job };
           }
         } catch (error) { if (error.code !== "ENOENT") throw error; }
       }
@@ -98,6 +103,7 @@ export function createHandler({
       }
       plugin = await pluginFactory(kind, {
         readOnly,
+        guardedImportJob,
         beforePaidCall: independentDecisions ? kind => store.withLease(() => reservePaidCall(kind), { waitMs: 8_000, signal: waiting.signal }) : reservePaidCall,
         withDecisionLease: independentDecisions ? callback => store.withLease(callback, { waitMs: 8_000, signal: waiting.signal }) : undefined,
         outsideLease: (callback, validate) => outsideRequestLease(store, pathname, callback, validate),
