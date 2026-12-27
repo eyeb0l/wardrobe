@@ -1474,9 +1474,10 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
         if (input.requiredGarmentId !== undefined && !validId(input.requiredGarmentId)) throw fail("Choose a valid wardrobe piece to include.");
         const job = await exclusive(async () => {
           const reference = await readyReference(input.modelReferenceId);
-          const setup = await configuration();
-          if (input.requiredGarmentId && !Object.hasOwn(setup.garmentCombinations, input.requiredGarmentId)) throw fail("The piece you chose is no longer available for outfits. Refresh your wardrobe.", 409);
-          const available = input.requiredGarmentId ? setup.garmentCombinations[input.requiredGarmentId] : setup.availableCombinations;
+          const items = await inventory();
+          const combinations = outfitCombinations(items, await usedPairs(items));
+          if (input.requiredGarmentId && !Object.hasOwn(combinations.byGarment, input.requiredGarmentId)) throw fail("The piece you chose is no longer available for outfits. Refresh your wardrobe.", 409);
+          const available = input.requiredGarmentId ? combinations.byGarment[input.requiredGarmentId] : combinations.total;
           if (input.count > available) throw fail(`Only ${available} distinct top-and-bottom combinations remain${input.requiredGarmentId ? " with this piece" : ""}. Choose a smaller count.`, 409);
           if ([...jobs.values()].filter((item) => ["planning", "generating"].includes(item.status)).length >= 8) throw fail("Several outfit collections are already queued. Wait for one to finish before adding another.", 429);
           const id = randomUUID();
