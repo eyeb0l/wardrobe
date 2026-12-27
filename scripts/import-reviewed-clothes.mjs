@@ -146,13 +146,18 @@ export async function importReviewedClothes({ items, modeled, manifest, selected
     }
     if (!Array.isArray(records)) throw new Error('The saved library must be an array; preserve and repair it before importing.');
     const next = [...records];
+    // Only a leased cloud save keeps references stable across garments.
+    const checkedReferences = target === 'cloud' && !dryRun ? new Set() : null;
     // Re-read the latest library under the target's writer lock. Never publish
     // the snapshot used for curation over changes made during generation.
     for (const item of prepared) {
       const index = next.findIndex(record => record.id === item.id);
       const existing = index >= 0 ? next[index] : {};
       if (existing.hidden) throw Object.assign(new Error(`${item.slug}: wardrobe item ${item.id} was deleted and cannot be re-imported automatically; existing tombstone and files were preserved.`), { status: 409 });
-      if (target === 'cloud' && item.modeledBytes) await store.stat(path.join(dataDir, item.modelReferenceId === 'default' ? 'model-reference.png' : `${item.modelReferenceId}.png`));
+      if (target === 'cloud' && item.modeledBytes && !checkedReferences?.has(item.modelReferenceId)) {
+        await store.stat(path.join(dataDir, item.modelReferenceId === 'default' ? 'model-reference.png' : `${item.modelReferenceId}.png`));
+        checkedReferences?.add(item.modelReferenceId);
+      }
       const image = `/api/import/library/${item.assetName}`;
       const updated = { ...existing, id: item.id, name: item.name, part: item.part, color: item.color,
         secondaryColor: item.secondaryColor, tags: item.tags,
