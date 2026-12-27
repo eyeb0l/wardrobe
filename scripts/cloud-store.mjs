@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID, createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { DISPLAY_WIDTHS, DISPLAY_RECIPE } from "../shared/image-variants.mjs";
-import { displayKey, displayETag, encodeDisplayImage, hostedDisplayVersion, matchesETag } from "./display-image.mjs";
+import { displayKey, displayKeyPrefix, displayETag, encodeDisplayImage, hostedDisplayVersion, matchesETag } from "./display-image.mjs";
 import { GC_SCHEMA_SQL, collectBlobs } from "./blob-gc.mjs";
 import { immutableByteCache } from "./immutable-byte-cache.mjs";
 import { mapLimit } from "./map-limit.mjs";
@@ -266,17 +266,35 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
     // backups and restore explicitly bypass both this cache and Blob's CDN.
     return useCache ? cachedBlob(url, download) : download();
   };
-  const imageRow = async (file, width) => {
-    if (width !== undefined && !DISPLAY_WIDTHS.includes(width)) throw Object.assign(new Error("Unsupported display image size"), { status: 400 });
-    const row = await rowFor(file, "path, kind, blob_url, size");
+  const requireImage = row => {
     if (row.kind !== "file" || !row.blob_url) throw Object.assign(new Error("Image not found"), { status: 404 });
     return row;
+  };
+  const imageRow = async file => requireImage(await rowFor(file, "path, kind, blob_url, size"));
+  const displayRow = async (file, width, condition) => {
+    if (width !== undefined && !DISPLAY_WIDTHS.includes(width)) throw Object.assign(new Error("Unsupported display image size"), { status: 400 });
+    if (condition || width === undefined) return imageRow(file);
+    const target = canonical(file);
+    // Probe the variant primary key for this exact immutable source. No
+    // secondary index or extension is needed, even on older installations.
+    const [row] = await db.query(`SELECT f.kind, f.blob_url, v.cache_key, v.blob_url AS variant_url
+      FROM wardrobe_files f LEFT JOIN wardrobe_image_variants v
+      ON v.cache_key = encode(sha256(convert_to($2::text || f.blob_url, 'UTF8')), 'hex')
+      WHERE f.path = $1`, [target, displayKeyPrefix(width)]).catch(async failure => {
+      // Before the display table exists, still report missing paths first.
+      if (failure.code === "42P01") await imageRow(file);
+      throw failure;
+    });
+    if (!row) throw error("ENOENT", target);
+    return requireImage({ path: target, ...row });
   };
   const pendingVariants = new Map();
   const variantFor = async (source, width, readSource = () => readBlob(source.blob_url, source.path)) => {
     const key = displayKey(source.blob_url, width);
     if (pendingVariants.has(key)) return pendingVariants.get(key);
+    if (source.cache_key === key) return { blob_url: source.variant_url };
     const work = (async () => {
+      // Another request may have finished publication since a joined miss.
       const lookup = () => db.query("SELECT blob_url, size FROM wardrobe_image_variants WHERE cache_key = $1", [key]);
       const [cached] = await lookup();
       if (cached) return cached;
@@ -423,7 +441,7 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
       return { identity, etag, bytes: await readBlob(source.blob_url, file) };
     },
     async displayImage(file, width, condition) {
-      const source = await imageRow(file, width);
+      const source = await displayRow(file, width, condition);
       const etag = displayETag(displayKey(source.blob_url, width));
       // The version names this captured immutable URL, like the bytes below.
       const version = hostedDisplayVersion(source.blob_url);
