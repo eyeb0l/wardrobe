@@ -199,23 +199,32 @@ export function wardrobeOutfitApi(options = {}) {
   }
   const writeOpenIndex = () => atomicJson(path.join(jobsDir, OPEN_INDEX), { version: 1, jobCount: openIndex.jobCount, open: [...openIndex.open].sort() });
   async function indexJob(id, open, created = false) {
-    if (!options.serverless || options.readOnly) return;
+    if (!options.serverless || options.readOnly) return false;
     const latest = await readOpenIndex();
     if (!latest) {
       openIndex = null;
-      return;
+      return false;
     }
     openIndex = latest;
-    if (!created && openIndex.open.has(id) === open) return;
+    if (!created && openIndex.open.has(id) === open) return false;
     if (open) openIndex.open.add(id); else openIndex.open.delete(id);
     if (created) openIndex.jobCount += 1;
     await writeOpenIndex();
+    return true;
   }
-  async function save(job) {
+  async function insertJob(job) {
+    // Creation holds the writer lease through mkdir and the first save.
+    // Later transitions can span a lease release and must read the index anew.
+    const alreadyIndexed = await indexJob(job.id, true, true);
+    await mkdir(path.join(jobsDir, job.id));
+    await save(job, { alreadyIndexed });
+    jobs.set(job.id, job);
+  }
+  async function save(job, { alreadyIndexed = false } = {}) {
     ensureWritable();
     job.updatedAt = now();
     const open = isOpen(job);
-    if (open) await indexJob(job.id, true);
+    if (open && !alreadyIndexed) await indexJob(job.id, true);
     await atomicJson(path.join(jobsDir, job.id, "job.json"), job);
     if (!open) await indexJob(job.id, false);
   }
@@ -1189,10 +1198,7 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
         internal: { outerLayerConstruction: items.some(item => item.part === "wholebody_up") ? "closed-uncertain" : "none", outerLayerNote: "", promptKind: "direction", history: [] } };
       const job = { version: 1, id, count: 1, direction, modelReferenceId: reference.id, targetOutfitId: target.id, targetImage: target.image,
         status: "generating", createdAt: now(), updatedAt: now(), error: null, outfits: [candidate], internal: options.serverless ? { cloudTaskId: randomUUID() } : {} };
-      await indexJob(id, true, true);
-      await mkdir(path.join(jobsDir, id));
-      await save(job);
-      jobs.set(id, job);
+      await insertJob(job);
       created = true;
       return job;
     });
@@ -1478,10 +1484,7 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
           // Persist authorization and its task identity together, so recovery can
           // discover this work even if the process stops before scheduling.
           const job = { version: 1, id, count: input.count, direction, ...(input.requiredGarmentId ? { requiredGarmentId: input.requiredGarmentId } : {}), modelReferenceId: reference.id, status: "planning", createdAt: now(), updatedAt: now(), error: null, outfits: [], internal: options.serverless ? { cloudTaskId: randomUUID() } : {} };
-          await indexJob(id, true, true);
-          await mkdir(path.join(jobsDir, id));
-          await save(job);
-          jobs.set(id, job);
+          await insertJob(job);
           return job;
         });
         await enqueue(job.id);

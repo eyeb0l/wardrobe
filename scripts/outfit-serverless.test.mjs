@@ -40,6 +40,16 @@ async function hostedHarness(t, options = {}) {
   return { ...local, requests, scheduled, makePlugin, request, create };
 }
 
+async function expectIndexReads(expected, action) {
+  let reads = 0;
+  const result = await withStorage({ ...localFs, readFile(file, ...args) {
+    if (path.basename(file) === ".open-jobs.json") reads++;
+    return readFile(file, ...args);
+  } }, action);
+  assert.equal(reads, expected, "open index reads after writer setup");
+  return result;
+}
+
 test("hosted activity persists across fresh writers and read-only instances without scheduling work", async (t) => {
   const h = await hostedHarness(t);
   const writer = await h.makePlugin();
@@ -119,7 +129,7 @@ test("hosted scheduling finishes before acceptance and never starts background g
   const scheduling = new Promise((resolve) => { reached = resolve; });
   const h = await hostedHarness(t, { scheduleTask: async () => { reached(); await gate; } });
   const plugin = await h.makePlugin();
-  const pending = h.create(plugin);
+  const pending = expectIndexReads(1, () => h.create(plugin));
   await scheduling;
   // A full event-loop turn gives an early response time to arrive.
   const waiting = new Promise((resolve) => setImmediate(resolve, "waiting"));
@@ -134,6 +144,16 @@ test("hosted scheduling finishes before acceptance and never starts background g
   assert.deepEqual(plugin.pendingTasks(), [h.scheduled[0]]);
   assert.deepEqual(h.requests, []);
   await assert.rejects(stat(path.join(h.dataDir, ".outfit-store.lock")), { code: "ENOENT" });
+});
+
+test("creation retries an invalid open index at save and a fresh writer rebuilds it", async (t) => {
+  const h = await hostedHarness(t);
+  const plugin = await h.makePlugin();
+  const file = path.join(h.dataDir, "outfit-jobs", ".open-jobs.json");
+  await writeFile(file, "{broken");
+  const job = await expectIndexReads(2, () => h.create(plugin));
+  assert.deepEqual((await h.makePlugin()).pendingTasks(), h.scheduled);
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { version: 1, jobCount: 1, open: [job.id] });
 });
 
 test("each hosted task runs one provider operation and survives fresh instances", async (t) => {
@@ -229,6 +249,7 @@ test("hosted scheduling failure is not reported as accepted and task validation 
   const plugin = await h.makePlugin();
   const failed = await h.request(plugin, "POST", `${API}/jobs`, { count: 1, modelReferenceId: "default" }, 503);
   assert.match(failed.error, /Task storage unavailable/);
+  assert.deepEqual((await h.makePlugin()).pendingTasks(), h.scheduled, "a fresh writer can recover the unscheduled job");
   await assert.rejects(plugin.runTask({ kind: "import", jobId: h.scheduled[0].jobId }), { status: 400 });
   await assert.rejects(plugin.runTask({ kind: "outfit", jobId: "11111111-1111-4111-8111-111111111111" }), { status: 404 });
   assert.deepEqual(h.requests, []);
@@ -469,7 +490,7 @@ test("hosted variation and optional exact-piece photo persist through fresh inst
   assert.deepEqual(h.requests, []); assert.deepEqual(h.scheduled, []);
   await plugin.closeBundle(); plugin = await h.makePlugin();
   const request = { requestId: randomUUID(), modelReferenceId: "default" };
-  const job = await h.request(plugin, "POST", `${API}/${saved.id}/photo`, request, 202);
+  const job = await expectIndexReads(1, () => h.request(plugin, "POST", `${API}/${saved.id}/photo`, request, 202));
   assert.deepEqual(h.requests, []); assert.equal(h.scheduled.length, 1);
   await plugin.closeBundle(); plugin = await h.makePlugin();
   await h.request(plugin, "POST", `${API}/${saved.id}/photo`, { ...request, requestId: randomUUID() }, 409);
@@ -479,7 +500,7 @@ test("hosted variation and optional exact-piece photo persist through fresh inst
   const review = await h.request(plugin, "GET", `${API}/jobs/${job.id}`);
   assert.equal(review.outfits[0].status, "review");
   assert.deepEqual(review.outfits[0].garmentIds, saved.garmentIds);
-  const replayed = await h.request(plugin, "POST", `${API}/${saved.id}/photo`, request, 202);
+  const replayed = await expectIndexReads(0, () => h.request(plugin, "POST", `${API}/${saved.id}/photo`, request, 202));
   assert.equal(replayed.id, job.id);
   assert.equal(h.scheduled.length, 1, "a replay after review schedules nothing");
   assert.deepEqual(h.requests, ["image"]);
