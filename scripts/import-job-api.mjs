@@ -846,6 +846,28 @@ export function wardrobeImportApi(options = {}) {
     return { skipped: false, job: publicJob(job) };
   }
 
+  async function* recoveryJobs(entries) {
+    const store = currentStorage();
+    const ids = entries.filter(entry => entry.isDirectory() && REQUEST_ID.test(entry.name))
+      .map(entry => entry.name).sort((a, b) => a.localeCompare(b));
+    // Hold at most one inline batch and read larger files serially in ID
+    // order. A failed query must abort discovery, even for a later batch.
+    const batchSize = 32;
+    for (let start = 0; start < ids.length; start += batchSize) {
+      const batch = ids.slice(start, start + batchSize);
+      const texts = store?.readTextFiles && batch.length > 1
+        ? await store.readTextFiles(batch.map(jobFile), { inlineOnly: true }) : [];
+      for (const [i, id] of batch.entries()) {
+        const text = texts[i];
+        if (text === null) continue;
+        let job;
+        try { job = text === undefined ? await loadJob(id) : JSON.parse(text); }
+        catch (error) { if (error instanceof SyntaxError) continue; throw error; }
+        if (job?.id === id) yield job;
+      }
+    }
+  }
+
   async function pendingTasks() {
     if (!options.serverless) return [];
     const entries = await readdir(jobsDir, { withFileTypes: true }).catch((error) => {
@@ -853,12 +875,8 @@ export function wardrobeImportApi(options = {}) {
       throw error;
     });
     const tasks = [];
-    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      if (!entry.isDirectory() || !REQUEST_ID.test(entry.name)) continue;
-      let job;
-      try { job = await loadJob(entry.name); }
-      catch (error) { if (error instanceof SyntaxError) continue; throw error; }
-      if (!job || job.id !== entry.name || job.status !== "active" || !job.stages
+    for await (const job of recoveryJobs(entries)) {
+      if (job.status !== "active" || !job.stages
         || (job.generationId != null && !REQUEST_ID.test(job.generationId))
         || ["crop", "garment", "modeled"].some((name) => job.stages[name]?.status === "rejected")) continue;
       if (job.stages.crop && job.stages.crop.status !== "approved") continue;

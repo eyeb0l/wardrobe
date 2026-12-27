@@ -1184,6 +1184,22 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
     return job;
   }
 
+  async function loadHistory(store, names, load) {
+    const results = [];
+    // Keep only one batch of raw text. A wholly oversized batch costs one
+    // extra query, then uses the original eight independent reads.
+    for (let start = 0; start < names.length; start += 8) {
+      const batch = names.slice(start, start + 8);
+      let texts;
+      if (batch.length > 1) {
+        try { texts = await store.readTextFiles(batch.map(name => path.join(jobsDir, name, "job.json")), { inlineOnly: true }); }
+        catch { /* Retry just this batch through the individual reader. */ }
+      }
+      results.push(...await Promise.all(batch.map((name, i) => load(name, texts?.[i]))));
+    }
+    return results;
+  }
+
   const loadingJobs = new Map();
   async function loadJobs(saved, { all = false } = {}) {
     // Read-only plugin instances are request scoped in production. Do not load
@@ -1204,12 +1220,13 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
       if (index && index.jobCount !== names.length) index = null;
       const open = new Set();
       // Hosted reads are independent. Local recovery may rewrite each job in turn.
-      const loaded = await mapLimit(index ? names.filter((name) => index.open.has(name)) : names, options.serverless ? 8 : 1, async (name) => {
+      const load = async (name, text) => {
         const relative = `outfit-jobs/${name}/job.json`;
         try {
           // The cloud store has no symlinks and this name is a validated UUID.
           const file = currentStorage() ? path.join(jobsDir, name, "job.json") : await containedFile(path.join(jobsDir, name), "job.json");
-          const job = validateJob(await readJson(file, null), name);
+          const value = text === undefined ? await readJson(file, null) : text === null ? null : JSON.parse(text);
+          const job = validateJob(value, name);
           const before = JSON.stringify(job);
           // Hosted instances are short lived. A new instance is not evidence
           // of interrupted work; the external runner owns task recovery and
@@ -1238,7 +1255,11 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
           const detail = error.status ? error.message : error instanceof SyntaxError ? "Invalid JSON." : "The file could not be read or recovered.";
           return { warning: `${relative}: ${detail} The job was left out of recovery; inspect or restore the original file before restarting.` };
         }
-      });
+      };
+      const store = currentStorage();
+      const loaded = all && options.serverless && options.readOnly && store?.readTextFiles
+        ? await loadHistory(store, names, load)
+        : await mapLimit(index ? names.filter((name) => index.open.has(name)) : names, options.serverless ? 8 : 1, name => load(name));
       jobs.clear();
       for (const { job, warning } of loaded) if (job) jobs.set(job.id, job); else warnings.push(warning);
       jobWarnings.splice(0, jobWarnings.length, ...warnings);

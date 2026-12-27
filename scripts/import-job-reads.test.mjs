@@ -36,8 +36,95 @@ async function harness(t) {
     assert.equal(res.statusCode, status, url);
     return body;
   }
-  return { pg, store, blobs, reads, queries, write, get };
+  async function recover(storage = store) {
+    queries.length = 0;
+    return withStorage(storage, () => plugin.pendingTasks());
+  }
+  return { pg, store, blobs, reads, queries, write, get, recover };
 }
+
+// Show each job batch size or individual path independently of directory reads.
+const recoveryReads = queries => queries
+  .filter(q => q.values.flat().some(value => typeof value === "string" && value.endsWith("/job.json")))
+  .map(({ values: [target] }) => Array.isArray(target) ? target.length : target);
+
+test("hosted import recovery batches only eligible directories and preserves task order and attempts", async (t) => {
+  const { store, queries, write, recover, blobs, reads } = await harness(t);
+  const serial = { ...store, readTextFiles: undefined };
+  const queued = (n, status = "queued") => ({
+    ...job(n), stages: { garment: { status, attempts: 2, taskId: id(n + 100) } },
+  });
+  await store.withLease(async () => {
+    await write("a".repeat(36), "{broken");
+    await store.writeFile(`${CLOUD_ROOT}/jobs/${id(99)}`, "{}");
+    await write(id(0), JSON.stringify(queued(0)));
+  });
+  assert.equal((await recover()).length, 1);
+  assert.deepEqual(recoveryReads(queries), [file(id(0))], "one ordinary read");
+  await store.withLease(async () => {
+    for (let n = 64; n > 0; n--) await write(id(n), JSON.stringify(queued(n)));
+  });
+  const expected = await recover(serial);
+  const before = queries.length;
+  assert.deepEqual(await recover(), expected);
+  t.diagnostic(`65 recovery jobs: ${before} individual queries, ${queries.length} batched`);
+  assert.equal(before - queries.length, 65 - 3);
+  assert.deepEqual(recoveryReads(queries), [32, 32, file(id(64))]);
+
+  await store.withLease(async () => {
+    await write(id(1), "{broken");
+    await store.rm(file(id(2)));
+    await write(id(3), JSON.stringify(queued(3, "processing")).padEnd(32769));
+    await write(id(4), Buffer.from([255]));
+    await write(id(5), JSON.stringify(queued(6)));
+    await write(id(32), "{broken".padEnd(32769));
+    await write(id(33), JSON.stringify(job(33)));
+  });
+  blobs.set([...blobs.keys()][0], Buffer.from(JSON.stringify(queued(4, "cleaning"))));
+  const mixed = await recover(serial);
+  const mixedBefore = queries.length;
+  assert.deepEqual(await recover(), mixed);
+  t.diagnostic(`mixed recovery: ${mixedBefore} individual queries, ${queries.length} batched`);
+  assert.equal(mixedBefore - queries.length, 65 - 6);
+  assert.deepEqual(mixed.slice(0, 4).map(task => [task.jobId, task.attempt]), [
+    [id(0), 3], [id(3), 2], [id(4), 2], [id(6), 3],
+  ]);
+  assert.equal(mixed.length, 60);
+  assert.equal(reads.length, 1, "the same immutable Blob is cached");
+  assert.deepEqual(recoveryReads(queries), [32, file(id(3)), file(id(4)), 32, file(id(32)), file(id(64))]);
+});
+
+test("hosted import recovery aborts on later batch or ordered fallback failures", async (t) => {
+  const { store, queries, write, recover } = await harness(t);
+  await store.withLease(async () => {
+    for (let n = 0; n < 32; n++) {
+      const value = job(n);
+      value.stages.garment = { status: "queued", attempts: 0, taskId: id(n + 100) };
+      await write(id(n), JSON.stringify(value).padEnd(32769));
+    }
+  });
+  const serial = { ...store, readTextFiles: undefined };
+  const expected = await recover(serial);
+  const before = queries.length;
+  assert.equal(expected.length, 32);
+  assert.deepEqual(await recover(), expected);
+  t.diagnostic(`32 oversized recovery jobs: ${before} individual queries, ${queries.length} batched`);
+  assert.equal(queries.length, before + 1);
+  await store.withLease(async () => {
+    for (const n of [32, 33]) await store.mkdir(file(id(n)), { recursive: true });
+  });
+  const failure = new SyntaxError("query failed");
+  await assert.rejects(recover({ ...store, async readTextFiles(files, options) {
+    if (files.includes(file(id(32)))) throw failure;
+    return store.readTextFiles(files, options);
+  } }), error => error === failure);
+  assert.equal(queries.length, before + 1, "finish the first group before querying the next");
+  await assert.rejects(recover(serial), { code: "EISDIR" });
+  const ordered = recoveryReads(queries);
+  await assert.rejects(recover(), { code: "EISDIR" });
+  assert.deepEqual(recoveryReads(queries), [32, ...ordered.slice(0, 32), 2, file(id(32))],
+    "stop at the first failing fallback without starting the next one");
+});
 
 test("hosted import list and polls bound fresh job reads and preserve response order", async (t) => {
   const { store, queries, write, get } = await harness(t);
