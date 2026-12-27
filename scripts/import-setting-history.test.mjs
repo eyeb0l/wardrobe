@@ -16,9 +16,11 @@ test("hosted modeled tasks read ordered history before reserving and skip it for
   const events = [], reads = [];
   let failRead = false;
   const { database } = testDatabase(t, (_, values) => {
-    const paths = values.flat();
+    const batch = Array.isArray(values[0]);
+    const paths = batch ? values[0] : values;
     if (paths.includes(`${CLOUD_ROOT}/library.json`)) events.push("library");
     if (paths.some(p => p.endsWith("/job.json") && p !== file(current))) {
+      if (batch) assert.deepEqual(values.slice(1), [32 * 1024], "import history keeps the 32 KiB inline limit");
       assert.ok(!events.includes("library"), "history must be read before the library");
       reads.push(paths);
       if (failRead) throw new Error("history unavailable");
