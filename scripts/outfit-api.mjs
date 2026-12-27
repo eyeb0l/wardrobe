@@ -1238,12 +1238,12 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
           const file = currentStorage() ? path.join(jobsDir, name, "job.json") : await containedFile(path.join(jobsDir, name), "job.json");
           const value = text === undefined ? await readJson(file, null) : text === null ? null : JSON.parse(text);
           const job = validateJob(value, name);
-          const before = JSON.stringify(job);
           // Hosted instances are short lived. A new instance is not evidence
           // of interrupted work; the external runner owns task recovery and
           // mutation serialization. transition() reconciles approval commits
           // under that caller's lock immediately before each mutation.
           if (!options.serverless && !options.readOnly) {
+            const before = JSON.stringify(job);
             reconcileAccepted(job, saved);
             for (const outfit of job.outfits) {
               if (["planned", "generating"].includes(outfit.status)) {
