@@ -8,8 +8,8 @@ import { withStorage } from './storage-fs.mjs';
 import { DISPLAY_WIDTHS, displayImageSource } from '../shared/image-variants.mjs';
 import { testDatabase } from './test-helpers/cloud-fixtures.mjs';
 
-async function fixture(t) {
-  const { database } = testDatabase(t);
+async function fixture(t, onQuery) {
+  const { database } = testDatabase(t, onQuery);
   const objects = new Map(), gets = [], puts = [];
   const blob = {
     async put(name, bytes, opts) {
@@ -43,10 +43,15 @@ test('WebP preserves resized alpha exactly, uses requested width, and strips met
 });
 
 test('stored derivatives survive fresh instances and original replacement invalidates them', async t => {
-  const h=await fixture(t); const originalUrl=h.puts[0];
+  let queries = 0;
+  const h = await fixture(t, () => queries++); const originalUrl=h.puts[0];
+  queries = 0;
   const first=await h.store.displayImage(h.file,320);
+  assert.equal(queries, 3, 'a cold request reads the source and variant, then publishes without a second lookup');
   const before=h.gets.filter(url=>url===originalUrl).length;
+  queries = 0;
   const next=await h.other().displayImage(h.file,320);
+  assert.equal(queries, 2, 'a cache hit only reads the source and variant');
   assert.deepEqual(next,first); assert.equal(h.puts.length,2);
   assert.equal(h.gets.filter(url=>url===originalUrl).length,before,'warm requests must not fetch the full PNG');
   assert.deepEqual(await h.store.readFile(h.file),h.original);
@@ -123,7 +128,8 @@ test('derivatives remain tied to immutable source bytes during replacement and n
 
 test('warmup reads each original once and HTTP delivery revalidates privately', async t=>{
   const h=await fixture(t); const originalUrl=h.puts[0];
-  await h.store.warmDisplayImages(h.file);
+  const { variants } = await h.store.warmDisplayImages(h.file);
+  assert.deepEqual(variants, DISPLAY_WIDTHS.map((width, i) => ({ width, bytes: h.objects.get(h.puts[i + 1]).length })));
   assert.equal(h.gets.filter(url=>url===originalUrl).length,1);
   assert.equal(h.puts.length,1+DISPLAY_WIDTHS.length);
   const request = (condition) => deliver(h.store, h.file, '', condition);

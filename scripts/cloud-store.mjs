@@ -277,19 +277,20 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
     const key = displayKey(source.blob_url, width);
     if (pendingVariants.has(key)) return pendingVariants.get(key);
     const work = (async () => {
-      const [cached] = await db.query("SELECT * FROM wardrobe_image_variants WHERE cache_key = $1", [key]);
+      const lookup = () => db.query("SELECT blob_url, size FROM wardrobe_image_variants WHERE cache_key = $1", [key]);
+      const [cached] = await lookup();
       if (cached) return cached;
       // The source URL is immutable. Never re-resolve its path after the lookup:
       // a simultaneous replacement must not cache new bytes under the old key.
       const bytes = await encodeDisplayImage(await readSource(), width);
       const uploaded = await (await getBlob()).put(`wardrobe/display/${key}.webp`, bytes,
         { access: "private", contentType: "image/webp", addRandomSuffix: true, allowOverwrite: false });
-      await db.query(`INSERT INTO wardrobe_image_variants (cache_key, source_blob_url, recipe, width, blob_url, size)
-        VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (cache_key) DO NOTHING`,
+      const inserted = await db.query(`INSERT INTO wardrobe_image_variants (cache_key, source_blob_url, recipe, width, blob_url, size)
+        VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (cache_key) DO NOTHING RETURNING blob_url, size`,
         [key, source.blob_url, DISPLAY_RECIPE, width, uploaded.url, bytes.length]);
-      const [saved] = await db.query("SELECT * FROM wardrobe_image_variants WHERE cache_key = $1", [key]);
-      // Another process may have won publication while this upload was in
-      // flight. Only our own published URL can be paired with these bytes.
+      // On conflict, a fresh statement can see the concurrent winner even
+      // when the INSERT's snapshot could not. Only pair our URL with our bytes.
+      const [saved] = inserted.length ? inserted : await lookup();
       // The existing bounded immutable cache also makes warmup useful without
       // downloading the WebP we have just encoded and uploaded.
       if (saved?.blob_url === uploaded.url) return { ...saved, bytes: await cachedBlob(uploaded.url, () => bytes) };
