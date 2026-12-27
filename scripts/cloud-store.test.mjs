@@ -134,7 +134,11 @@ test("cloud file metadata excludes stored contents and stays fresh after replace
   assert.ok(responses.flat().every(row => !Object.hasOwn(row, "text_content")), "metadata requests do not transfer JSON bodies");
   assert.ok(JSON.stringify(responses).length < 2048, "response size does not scale with the stored JSON body");
   assert.equal(h.reads.length, 0);
+  responses.length = 0;
   assert.equal(await h.store.readFile(file, "utf8"), text, "content readers still receive complete file bytes");
+  assert.deepEqual(await h.store.readFile(`${directory}/image.png`), Buffer.from([0, 1, 2]));
+  assert.deepEqual(responses.map(([row]) => Object.keys(row).sort()),
+    Array(2).fill(["blob_url", "kind", "text_content"]), "each content read fetches only file kind and content sources");
   await h.store.withLease(async () => {
     await h.store.rm(file);
     await h.store.mkdir(file);
