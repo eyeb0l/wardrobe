@@ -497,21 +497,50 @@ export function WardrobeImportFlow({ onGarmentApproved, onModeledApproved, exter
   // Keep the timer stable across progress updates, but cancel stale reads when
   // a job enters review or a user action takes ownership of it.
   const pollingIds = JSON.stringify(busyId ? [] : [...new Set([...activeImportJobIds(jobs), ...jobs.filter((job) => isDetectionRetryRunning(job)).map((job) => job.id)])]);
-  useEffect(() => {
+  const syncPolling = useRef(null);
+  useLayoutEffect(() => {
     const ids = JSON.parse(pollingIds);
     if (!ids.length) return undefined;
-    const controller = new AbortController();
-    let timer, delay = POLL_MIN_MS, previous;
+    let controller, timer, delay = POLL_MIN_MS, previous;
     const poll = async () => {
-      const fingerprint = await refresh(ids, controller.signal);
+      // A visibility return can replace the controller before this read settles.
+      const { signal } = controller;
+      const fingerprint = await refresh(ids, signal);
+      if (signal.aborted) return;
       delay = nextPollDelay(delay, fingerprint !== null && fingerprint !== previous);
       if (fingerprint !== null) previous = fingerprint;
       // Schedule after completion so a slow request cannot overlap itself.
-      if (!controller.signal.aborted) timer = setTimeout(poll, delay);
+      timer = setTimeout(poll, delay);
     };
-    timer = setTimeout(poll, delay);
-    return () => { controller.abort(); clearTimeout(timer); };
+    const stop = () => {
+      clearTimeout(timer);
+      controller?.abort();
+      controller = null;
+    };
+    syncPolling.current = (paused, visibilityChanged) => {
+      if (paused) return stop();
+      if (controller) return;
+      controller = new AbortController();
+      if (visibilityChanged) void poll();
+      else timer = setTimeout(poll, delay);
+    };
+    return () => {
+      syncPolling.current = null;
+      stop();
+    };
   }, [pollingIds, refresh]);
+
+  // An open dialog can trigger cleanup previews. Detection retries have a
+  // limited observation window, so keep their whole batch running too.
+  useLayoutEffect(() => {
+    const sync = syncPolling.current;
+    if (!sync) return undefined;
+    const paused = () => !open && !hasStartedDetection && document.visibilityState === "hidden";
+    const onVisibilityChange = () => sync(paused(), true);
+    sync(paused(), false);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [pollingIds, open, hasStartedDetection]);
 
   const submitFiles = useCallback(async (files) => {
     if (mutationRef.current) return;
