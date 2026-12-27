@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import sharp from "sharp";
-import { readFile, stat, imageIdentity, originalImage } from "./storage-fs.mjs";
+import { currentStorage, readFile, stat, imageIdentity, originalImage } from "./storage-fs.mjs";
 
 const prepared = new Map();
 const pending = new Map();
@@ -8,6 +8,7 @@ let cacheBytes = 0;
 const MAX_CACHE_BYTES = 16 * 1024 * 1024;
 const fail = () => Object.assign(new Error("An image is unavailable for checking. Refresh and review it again."), { status: 409 });
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+const hostedIdentity = identity => `hosted:${JSON.stringify(identity)}`;
 
 export async function prepareDecisionBytes(bytes) {
   if (bytes.length > 30 * 1024 * 1024) throw fail();
@@ -19,7 +20,7 @@ export async function prepareDecisionBytes(bytes) {
 
 async function readDecisionSource(file) {
   const immutable = await imageIdentity(file);
-  if (immutable) return { identity: `hosted:${JSON.stringify(immutable)}` };
+  if (immutable) return { identity: hostedIdentity(immutable) };
   if ((await stat(file)).size > 30 * 1024 * 1024) throw fail();
   const bytes = await readFile(file);
   return { identity: `bytes:${digest(bytes)}`, bytes };
@@ -42,7 +43,7 @@ export async function prepareDecisionImage(file) {
           if (snapshot) {
             // Never cache replacement pixels under the earlier identity. A
             // later restoration of the original must not expose the replacement.
-            if (`hosted:${JSON.stringify(snapshot.identity)}` !== identity) throw fail();
+            if (hostedIdentity(snapshot.identity) !== identity) throw fail();
             bytes = snapshot.bytes;
           } else bytes = await readFile(file);
         }
@@ -78,6 +79,13 @@ export const imageInput = images => images.flatMap(({ label, image_url }) => [
 ]);
 
 export async function evidenceUnchanged(images) {
+  const store = currentStorage();
+  if (store?.imageIdentities && images.length > 1) {
+    try {
+      const identities = await store.imageIdentities(Array.from(images, image => image.file));
+      return images.every((image, i) => identities[i] && hostedIdentity(identities[i]) === image.identity);
+    } catch { return false; }
+  }
   for (const image of images) {
     try { if (await decisionImageIdentity(image.file) !== image.identity) return false; }
     catch { return false; }

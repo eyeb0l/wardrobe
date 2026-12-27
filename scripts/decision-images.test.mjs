@@ -4,8 +4,10 @@ import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import sharp from "sharp";
-import { prepareDecisionBytes, prepareDecisionImage, evidenceUnchanged } from "./decision-images.mjs";
+import { prepareDecisionBytes, prepareDecisionImage, decisionImageIdentity, evidenceUnchanged } from "./decision-images.mjs";
 import { withStorage } from "./storage-fs.mjs";
+import { CLOUD_ROOT, createCloudStore } from "./cloud-store.mjs";
+import { testBlob, testDatabase } from "./test-helpers/cloud-fixtures.mjs";
 
 async function image(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "wardrobe-decision-image-"));
@@ -45,6 +47,54 @@ test("fresh immutable hosted identities reuse preparation without repeated image
     assert.equal(await evidenceUnchanged([first]), false);
     await prepareDecisionImage(file); assert.equal(downloads, 2);
   });
+});
+
+test("cloud evidence checks batch fresh identities without reading image bodies", async t => {
+  const queries = [];
+  const { pg, database } = testDatabase(t, (_, values) => queries.push(values[0]));
+  const { blob, reads } = testBlob();
+  const store = createCloudStore({ database, blob });
+  await store.initialize();
+  const files = Array.from({ length: 513 }, (_, i) => `${CLOUD_ROOT}/photo-${i}.png`);
+  await pg.query(`INSERT INTO wardrobe_files (path, kind, blob_url)
+    SELECT name, 'file', 'https://private.test' || name FROM unnest($1::text[]) AS name`, [files]);
+  const check = images => withStorage(store, () => evidenceUnchanged(images));
+  const images = await withStorage(store, () => Promise.all(files.slice(0, 36).map(async file =>
+    ({ file, identity: await decisionImageIdentity(file) }))));
+  queries.length = 0;
+  assert.equal(await check([]), true);
+  assert.equal(queries.length, 0);
+  assert.equal(await check(images), true);
+  t.diagnostic(`Metadata queries for 36 hosted evidence images: ${queries.length}`);
+  assert.equal(queries.length, 1);
+  queries.length = 0;
+  assert.equal(await check([images[0]]), true);
+  assert.equal(queries.length, 1);
+  queries.length = 0;
+  assert.equal(await check([images[1], images[0], images[1]]), true);
+  assert.deepEqual(queries, [[files[1], files[0]]]);
+  assert.equal(await check([{ ...images[0], identity: images[1].identity }, images[0]]), false);
+  assert.equal(await check([images[0], undefined]), false);
+
+  queries.length = 0;
+  const identities = await store.imageIdentities(files);
+  assert.deepEqual(queries.map(paths => paths.length), [512, 1]);
+  assert.match(identities[0], /^blob-sha256:[0-9a-f]{64}$/);
+  assert.equal(identities.at(-1), await store.imageIdentity(files.at(-1)));
+  const text = `${CLOUD_ROOT}/text.json`, missing = `${CLOUD_ROOT}/missing.png`;
+  await store.withLease(() => store.writeFile(text, "{}"));
+  assert.deepEqual(await store.imageIdentities([files[0], missing, text, CLOUD_ROOT, `${CLOUD_ROOT}/./photo-0.png`]),
+    [identities[0], undefined, null, null, identities[0]]);
+  for (const file of [missing, text, CLOUD_ROOT, "/outside"]) {
+    assert.equal(await check([images[0], { ...images[1], file }]), false);
+  }
+  await assert.rejects(store.imageIdentities([files[0], "/outside"]), { code: "EACCES" });
+  // Only the immutable URL changes. Size and timestamp are still identical.
+  await pg.query("UPDATE wardrobe_files SET blob_url = $1 WHERE path = $2", ["https://private.test/new", files[0]]);
+  assert.equal(await check(images), false);
+  t.mock.method(database, "query", async () => { throw new Error("offline"); });
+  assert.equal(await check([images[1], images[2]]), false);
+  assert.equal(reads.length, 0);
 });
 
 test("parallel evidence batches share one immutable download and decode while returning separate results", async t => {
