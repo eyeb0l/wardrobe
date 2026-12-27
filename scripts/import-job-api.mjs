@@ -572,11 +572,11 @@ export function wardrobeImportApi(options = {}) {
       garments: [garmentTelemetry({ ...job.metadata, id: `import-${job.id}` })] };
   }
 
-  async function generate(job, stageName) {
+  async function generate(job, stageName, { reuseValidatedJob = false } = {}) {
     const lock = `${job.id}:${stageName}`;
     if (running.has(lock)) return running.get(lock);
     const task = (async () => {
-      const current = await loadJob(job.id);
+      const current = reuseValidatedJob ? job : await loadJob(job.id);
       const stage = current.stages[stageName];
       stage.telemetryEpisodeId ||= randomUUID();
       const context = telemetryContext(current, stageName);
@@ -830,7 +830,10 @@ export function wardrobeImportApi(options = {}) {
       || task.generationId !== (job.generationId || null)) {
       return { skipped: true };
     }
-    return { skipped: false, job: await generate(job, task.stageName) };
+    // Only synchronous guards separate the runner's leased read from the
+    // fenced processing save. Local files and mismatched paths still reload.
+    const reuseValidatedJob = options.serverless && job.id === task.jobId && typeof currentStorage()?.assertLease === "function";
+    return { skipped: false, job: await generate(job, task.stageName, { reuseValidatedJob }) };
   }
 
   async function failTask(task, message = "Generation was interrupted. Please retry this stage.") {
