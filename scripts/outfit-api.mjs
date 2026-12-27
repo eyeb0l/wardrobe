@@ -252,12 +252,14 @@ export function wardrobeOutfitApi(options = {}) {
       // The manifest is authoritative if approval committed before job saving
       // failed. Reconcile before allowing a later reject or paid retry.
       const current = structuredClone(job);
-      if (reconcileAccepted(current, await manifest())) {
+      const saved = await manifest();
+      if (reconcileAccepted(current, saved)) {
         if (current.outfits.length) recompute(current);
         publishJob(job, current);
       }
       const next = structuredClone(current);
-      await mutate(next);
+      // Hosted approval can reuse this read under the same writer lease.
+      await mutate(next, options.serverless ? saved : undefined);
       await save(next);
       publishJob(job, next);
     });
@@ -971,11 +973,11 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
     }
   }
 
-  async function approve(job, outfit, expectedImage) {
+  async function approve(job, outfit, expectedImage, saved) {
     if (outfit.status === "accepted") return;
     if (outfit.status !== "review") throw fail("This outfit is not ready for review.", 409);
     if (expectedImage !== undefined && expectedImage !== outfit.image) throw fail("This outfit photo changed. Review the latest photo before approving.", 409);
-    const current = await manifest();
+    const current = saved ?? await manifest();
     const target = job.targetOutfitId ? await variationPhotoTarget(job, outfit, current) : null;
     const existing = !target && current.outfits.find((item) => item.id === outfit.id);
     if (existing) {
@@ -1582,12 +1584,12 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
       const outfitAction = action.match(/^outfits\/([a-z0-9-]+)\/(approve|reject|retry|upload)$/);
       if (req.method === "POST" && outfitAction) {
         const input = await readBody(req, ["upload", "retry"].includes(outfitAction[2]) ? MODELED_UPLOAD_BODY_BYTES : undefined);
-        await transition(job, async (next) => {
+        await transition(job, async (next, saved) => {
           const outfit = next.outfits.find((item) => item.id === outfitAction[1]);
           if (!outfit) throw fail("Outfit not found", 404);
           if (outfitAction[2] === "approve") {
             if (outfit.source === "uploaded") outfit.internal.telemetryEpisodeId ||= randomUUID();
-            await approve(next, outfit, input.expectedImage);
+            await approve(next, outfit, input.expectedImage, saved);
           }
           else if (outfitAction[2] === "upload") {
             if (queued.has(job.id) || ["planning", "generating"].includes(next.status) || !["review", "failed", "rejected"].includes(outfit.status)) throw fail("Wait for this collection to finish generating before uploading a photo.", 409);

@@ -375,6 +375,32 @@ test("hosted outfit uploads reject queued generation and survive fresh invocatio
   assert.equal(h.scheduled.length, 1);
 });
 
+test("hosted approval reads one fresh manifest per transition, including conflicts and replays", async (t) => {
+  const { h, plugin, job } = await plannedSingle(t);
+  const [outfit] = (await h.request(plugin, "GET", `${API}/jobs/${job.id}`)).outfits;
+  const url = `${API}/jobs/${job.id}/outfits/${outfit.id}/approve`;
+  const manifest = path.join(await localFs.realpath(h.dataDir), "outfits.json");
+  const reads = {};
+  const approve = (stage, input, status) => {
+    reads[stage] = 0;
+    return withStorage({ ...localFs, readFile(file, ...args) {
+      if (file === manifest) reads[stage]++;
+      return localFs.readFile(file, ...args);
+    } }, () => h.request(plugin, "POST", url, input, status));
+  };
+  await approve("planned", {}, 409);
+  await plugin.runTask(h.scheduled[0]);
+  await approve("stale", { expectedImage: "old" }, 409);
+  const saved = await readFile(manifest, "utf8");
+  const occupied = { ...h.originals[0], id: "same-pair", garmentIds: outfit.garmentIds };
+  await writeFile(manifest, JSON.stringify({ version: 1, outfits: [...h.originals, occupied] }));
+  assert.match((await approve("collision", {}, 409)).error, /already saved/);
+  await writeFile(manifest, saved);
+  assert.equal((await approve("valid", {}, 200)).outfits[0].status, "accepted");
+  assert.equal((await approve("replay", {}, 200)).outfits[0].status, "accepted");
+  assert.deepEqual(reads, { planned: 1, stale: 1, collision: 1, valid: 1, replay: 1 });
+});
+
 test("per-outfit rendering, approval and retry never download unrelated garment originals", async (t) => {
   const { h, plugin, job } = await plannedSingle(t);
   const unrelated = new Set(h.items.filter(item => !["top-3", "bottom-1"].includes(item.id)).map(item => `${item.id}.png`));
