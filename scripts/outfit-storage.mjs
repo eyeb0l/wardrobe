@@ -7,6 +7,7 @@ import { validStoredWeather } from "../shared/outfit-weather.mjs";
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const ID = /^[a-z0-9][a-z0-9-]{0,159}$/;
 const FILE = /^[a-z0-9][a-z0-9._-]*\.png$/i;
+const PNG_SIGNATURE = Buffer.from("89504e470d0a1a0a", "hex");
 const OUTFIT_STATUSES = ["planned", "generating", "generated", "review", "accepted", "rejected", "failed", "removed"];
 const JOB_STATUSES = ["planning", "generating", "review", "complete", "failed"];
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -41,19 +42,39 @@ export async function atomicFile(file, contents, { mode, copyFallback = false } 
   } finally { await rm(temporary, { force: true }); }
 }
 
+async function verifyExistingImage(file, bytes) {
+  if (!(await lstat(file)).isFile() || !Buffer.from(bytes).equals(await readFile(file))) {
+    throw Object.assign(new Error(`The outfit image ${path.basename(file)} already exists with different contents. Preserve it and use a new image filename.`), { status: 409 });
+  }
+}
+
 async function linkExclusive(source, file, bytes) {
   try { await link(source, file); }
   catch (error) {
     if (error.code !== "EEXIST") throw error;
-    if (!(await lstat(file)).isFile() || !Buffer.from(bytes).equals(await readFile(file))) {
-      throw Object.assign(new Error(`The outfit image ${path.basename(file)} already exists with different contents. Preserve it and use a new image filename.`), { status: 409 });
-    }
+    await verifyExistingImage(file, bytes);
   }
 }
 
 // A complete image becomes visible in one no-clobber operation. If a prior
 // attempt already published it, success requires the exact same file bytes.
 export async function publishImage(file, bytes) {
+  const store = currentStorage();
+  // A binary PNG has the same storage class under .tmp and .png. Text
+  // fixtures and adapters without atomic exclusive creation keep the link path.
+  if (store?.createImageExclusive && /\.png$/i.test(file) && Buffer.isBuffer(bytes)
+      && bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
+    let created = false;
+    try {
+      created = await store.createImageExclusive(file, bytes);
+      if (!created) await verifyExistingImage(file, bytes);
+    } finally {
+      // The successful write fences itself. Recheck after slow replay reads
+      // or failures, just as the temporary sibling's removal would have done.
+      if (!created) await store.assertLease();
+    }
+    return;
+  }
   const temporary = temporarySibling(file);
   try {
     await writeFile(temporary, bytes, { flag: "wx" });

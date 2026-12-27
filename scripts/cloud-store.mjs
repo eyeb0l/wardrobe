@@ -232,6 +232,11 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
       throw failure;
     }
   };
+  const uploadBlob = async (target, bytes, token) => {
+    await mutate("assert", {}, token);
+    const uploaded = await (await getBlob()).put(`wardrobe/${randomUUID()}${path.posix.extname(target)}`, bytes, { access: "private", addRandomSuffix: true, allowOverwrite: false });
+    return uploaded.url;
+  };
   const fencedTransaction = async (statements, expectedToken) => {
     const owner = owned();
     if (expectedToken && owner.token !== expectedToken) throw error("ESTALE", CLOUD_ROOT);
@@ -648,13 +653,17 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
       const bytes = typeof contents === "string" ? Buffer.from(contents, settings.encoding ?? "utf8") : Buffer.from(contents);
       const text = storedText(target, bytes);
       const token = owned().token;
-      let blobUrl = null;
-      if (text === null) {
-        await mutate("assert", {}, token);
-        const uploaded = await (await getBlob()).put(`wardrobe/${randomUUID()}${path.posix.extname(target)}`, bytes, { access: "private", addRandomSuffix: true, allowOverwrite: false });
-        blobUrl = uploaded.url;
-      }
-      await mutate("write", { path: target, text, blob: blobUrl, size: bytes.length, exclusive: flag === "wx" }, token);
+      const blob = text === null ? await uploadBlob(target, bytes, token) : null;
+      await mutate("write", { path: target, text, blob, size: bytes.length, exclusive: flag === "wx" }, token);
+    },
+    // Only a collision at the fenced destination returns false. An upload
+    // failure (even EEXIST) must never be treated as a publication replay.
+    async createImageExclusive(file, contents) {
+      const target = canonical(file), bytes = Buffer.from(contents), token = owned().token;
+      const blob = await uploadBlob(target, bytes, token);
+      try { await mutate("write", { path: target, text: null, blob, size: bytes.length, exclusive: true }, token); }
+      catch (failure) { if (failure.code === "EEXIST") return false; throw failure; }
+      return true;
     },
     async mkdir(file, options = {}) {
       const target = canonical(file);

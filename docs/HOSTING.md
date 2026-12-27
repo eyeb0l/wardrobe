@@ -104,6 +104,8 @@ Modelled garment generation plans a fresh setting using the configured vision mo
 
 Original PNGs are retained for generation, downloads, and precise colour sampling. Gallery images, outfit photos, references, and import previews use responsive WebP copies at widths of 320, 640, or 1280 pixels, without enlarging smaller originals. Encoding uses quality 85 and alpha quality 100. Originals are never recompressed or made public.
 
+When publishing a new outfit, reviewed skill import or additional reference PNG, the cloud store uploads a private Blob and creates the final file entry in one exclusive database write under the writer lease. This avoids a temporary file entry. If the name already exists, only an identical file counts as a successful replay. Unpublished uploads follow the usual cleanup grace period. Approving an existing hosted outfit candidate still links its original Blob.
+
 Private Blob stores the copies; `wardrobe_image_variants` indexes them separately. A missing size is generated on first display through the same authenticated API route. Compression makes no paid model calls. The table is part of the [schema upgrade](#schema-upgrades). To prepare existing images ahead of first display:
 
 ```sh
