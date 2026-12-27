@@ -4,6 +4,8 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { withStorage } from './storage-fs.mjs';
+import { CLOUD_ROOT, createCloudStore } from './cloud-store.mjs';
+import { testDatabase } from './test-helpers/cloud-fixtures.mjs';
 import { apiTelemetry, garmentTelemetry, generationAttempt, manualTelemetry, readTelemetry, summarizeTelemetry } from './generation-telemetry.mjs';
 
 async function fixture(t) {
@@ -56,6 +58,37 @@ function attempt(episodeId, pipelineAttempt, outcome, extra = {}) {
   return { ...context, id: `${episodeId}-${pipelineAttempt}`, kind: 'attempt', episodeId, pipelineAttempt, attemptNumber: pipelineAttempt,
     outcome, startedAt: `2026-09-21T00:00:0${pipelineAttempt}.000Z`, provider: 'provider', model: 'model', promptHash: 'prompt', referencesHash: 'refs', ...extra };
 }
+
+test('cloud reports batch record reads in directory order and fail on missing or invalid records', async t => {
+  const queries = [];
+  const { database } = testDatabase(t, (_, values) => queries.push(values));
+  const store = createCloudStore({ database });
+  await store.initialize();
+  const dir = path.join(CLOUD_ROOT, 'generation-telemetry');
+  const records = Array.from({ length: 100 }, (_, i) => attempt(String(i).padStart(3, '0'), 1, 'succeeded', { version: 1 }));
+  const file = record => path.join(dir, record.id + '.json');
+  await store.withLease(async () => {
+    await store.mkdir(dir);
+    for (const record of records.toReversed()) await store.writeFile(file(record), JSON.stringify(record));
+  });
+  const read = (source = store) => withStorage(source, () => readTelemetry(CLOUD_ROOT));
+  queries.length = 0;
+  assert.deepEqual(await read(), records);
+  const reads = queries.filter(values => values.flat().some(value => value.endsWith('.json')));
+  t.diagnostic(`100 telemetry records: ${reads.length} record queries, ${queries.length} total`);
+  assert.equal(reads.length, 4);
+  assert.deepEqual(await read({ ...store, readdir: async () => [records[0].id + '.json'],
+    readTextFiles: () => assert.fail('a single record needs no batch lookup') }), [records[0]]);
+  const missing = 'bad.json';
+  await assert.rejects(read({ ...store, readdir: async () => [records[0].id + '.json', missing] }),
+    { code: 'ENOENT', path: path.join(dir, missing) });
+  for (const [text, error] of [['{', SyntaxError], ['null', /Invalid generation telemetry record/],
+    [JSON.stringify(records[1]), /Invalid generation telemetry record/],
+    [JSON.stringify({ ...records[0], version: 2 }), /Invalid generation telemetry record/]]) {
+    await store.withLease(() => store.writeFile(file(records[0]), text));
+    await assert.rejects(read(), error);
+  }
+});
 
 test('recovery denominators exclude untried and unknown retries; category cohorts deduplicate garments', () => {
   const records = [

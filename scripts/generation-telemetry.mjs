@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { mkdir, readFile, readdir } from './storage-fs.mjs';
+import { currentStorage, mkdir, readFile, readdir } from './storage-fs.mjs';
 import { atomicJson } from './outfit-storage.mjs';
 import { moderationDetails } from './image-request.mjs';
 
@@ -94,13 +94,20 @@ export async function readTelemetry(dataDir) {
   try { names = await readdir(dir); } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
   // Fail visibly on corrupt records rather than silently biasing the denominator.
   const files = names.filter(name => /^[a-f0-9-]+\.json$/.test(name));
+  const store = currentStorage();
   const records = [];
   for (let offset = 0; offset < files.length; offset += 50) {
-    records.push(...await Promise.all(files.slice(offset, offset + 50).map(async name => {
-      const record = JSON.parse(await readFile(path.join(dir, name), 'utf8'));
-      if (record?.id !== name.slice(0, -5)) throw new Error('Invalid generation telemetry record');
-      return record;
-    })));
+    const paths = files.slice(offset, offset + 50).map(name => path.join(dir, name));
+    const texts = store?.readTextFiles && paths.length > 1
+      ? await store.readTextFiles(paths)
+      : await Promise.all(paths.map(file => readFile(file, 'utf8')));
+    for (const [index, file] of paths.entries()) {
+      // A listed record that disappeared must fail the report, not skew its rates.
+      if (texts[index] === null) throw Object.assign(new Error(`ENOENT: ${file}`), { code: 'ENOENT', path: file });
+      const record = JSON.parse(texts[index]);
+      if (record?.id !== path.basename(file, '.json')) throw new Error('Invalid generation telemetry record');
+      records.push(record);
+    }
   }
   if (records.some(record => !record || record.version !== 1 || typeof record.id !== 'string' || typeof record.episodeId !== 'string' || !record.episodeId
     || !Array.isArray(record.garments) || record.garments.some(g => !g || typeof g.id !== 'string' || typeof g.category !== 'string')
