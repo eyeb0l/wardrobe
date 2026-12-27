@@ -4,8 +4,8 @@ import { createCloudStore, CLOUD_ROOT } from "./cloud-store.mjs";
 import { upgradeCloudSchema } from "./upgrade-cloud-schema.mjs";
 import { testDatabase } from "./test-helpers/cloud-fixtures.mjs";
 
-async function harness(t) {
-  const { pg, database } = testDatabase(t);
+async function harness(t, onQuery) {
+  const { pg, database } = testDatabase(t, onQuery);
   const blob = { async put(name) { return { url: `https://private.test/${name}` }; }, async get() { return null; } };
   const store = createCloudStore({ database, blob });
   await store.initialize();
@@ -46,10 +46,19 @@ test("prefix operations match exactly one subtree, including LIKE metacharacters
 });
 
 test("descendant and Blob reference lookups can use indexes", async (t) => {
-  const { pg } = await harness(t);
+  const queries = [];
+  const { pg, store } = await harness(t, (sql, values) => queries.push({ sql, values }));
   const prefix = `${CLOUD_ROOT}/jobs`;
-  const descendants = await plan(pg, `SELECT path FROM wardrobe_files WHERE path COLLATE "C" >= $1 || '/' AND path COLLATE "C" < $1 || '0'`, [prefix]);
-  assert.match(descendants, /Index (Only )?Scan using wardrobe_files_path_c|Bitmap Index Scan on wardrobe_files_path_c/);
+  await store.withLease(() => store.mkdir(prefix));
+  for (const withFileTypes of [false, true]) {
+    queries.length = 0;
+    await store.readdir(prefix, { withFileTypes });
+    assert.equal(queries.length, 1);
+    const descendants = await plan(pg, queries[0].sql, queries[0].values);
+    assert.match(descendants, /wardrobe_files_pkey/);
+    assert.match(descendants, /Index (Only )?Scan using wardrobe_files_path_c|Bitmap Index Scan on wardrobe_files_path_c/);
+    assert.match(descendants, /Index Cond: .*>=.*jobs\/.*<.*jobs0/, "both prefix bounds constrain the index scan");
+  }
   // plpgsql reuses generic plans, where a parameterized LIKE prefix could not use an index.
   await pg.exec(`SET plan_cache_mode = force_generic_plan; SET enable_seqscan = off;
     PREPARE descendants(text) AS DELETE FROM wardrobe_files WHERE path = $1 OR (path COLLATE "C" >= $1 || '/' AND path COLLATE "C" < $1 || '0')`);

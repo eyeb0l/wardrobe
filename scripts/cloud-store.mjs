@@ -570,10 +570,18 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
     },
     async readdir(file, options = {}) {
       const target = canonical(file);
-      if ((await rowFor(target, "kind")).kind !== "dir") throw error("ENOTDIR", target);
-      const columns = options.withFileTypes ? "path, kind, size, updated_at" : "path";
-      const rows = await db.query(`SELECT ${columns} FROM wardrobe_files WHERE path COLLATE "C" >= $1 || '/' AND path COLLATE "C" < $1 || '0'
-        AND strpos(substring(path FROM length($1) + 2), '/') = 0 ORDER BY path`, [target]);
+      const metadata = options.withFileTypes ? ", child.kind, child.size, child.updated_at" : "";
+      // With no matching child the join returns the parent kind in place of the
+      // path. Real paths are absolute, so neither "dir" nor "file" can collide.
+      const rows = await db.query(`SELECT COALESCE(child.path, parent.kind) AS path${metadata}
+        FROM wardrobe_files AS parent
+        LEFT JOIN wardrobe_files AS child ON parent.kind = 'dir'
+          AND child.path COLLATE "C" >= $1 || '/' AND child.path COLLATE "C" < $1 || '0'
+          AND strpos(substring(child.path FROM length($1) + 2), '/') = 0
+        WHERE parent.path = $1 ORDER BY child.path`, [target]);
+      if (!rows.length) throw error("ENOENT", target);
+      if (rows[0].path === "file") throw error("ENOTDIR", target);
+      if (rows[0].path === "dir") return [];
       return rows.map((row) => options.withFileTypes ? { name: path.posix.basename(row.path), ...fileStat(row) } : path.posix.basename(row.path));
     },
     async containedFiles(directory, filenames) {
