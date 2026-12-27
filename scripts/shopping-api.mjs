@@ -1,4 +1,4 @@
-import { readFile, readdir, realpath, containedFiles, imageIdentity } from "./storage-fs.mjs";
+import { readFile, readdir, realpath, containedFiles, currentStorage, imageIdentity } from "./storage-fs.mjs";
 import path from "node:path";
 import sharp from "sharp";
 import { importWebsiteProduct, fetchWebsiteResource, websiteUrl } from "./website-import.mjs";
@@ -348,9 +348,16 @@ export function wardrobeShoppingApi(options = {}) {
       try {
         const changed = () => { throw fail("Your wardrobe or reference photos changed during this check. Check the piece again for an updated assessment.", 409); };
         if (overlapImageHash(await readFile(path.join(dataDir, "library.json"))) !== libraryHash) changed();
-        for (const { file, identity } of [...items.map(item => ({ file: item.file, identity: sourceIdentities.get(item.id) })), { file: reference.file, identity: referenceIdentity }]) {
+        ensureRequest(controller);
+        const images = items.map(item => ({ file: item.file, identity: sourceIdentities.get(item.id) }));
+        images.push({ file: reference.file, identity: referenceIdentity });
+        const identities = await currentStorage()?.imageIdentities?.(images.map(image => image.file));
+        for (const [index, { file, identity }] of images.entries()) {
           ensureRequest(controller);
-          const immutable = await imageIdentity(file);
+          const immutable = identities ? identities[index] : await imageIdentity(file);
+          // Match imageIdentity's missing and non-image errors in snapshot order.
+          if (identities && immutable === undefined) changed();
+          if (identities && immutable === null) throw fail("Image not found", 404);
           const current = immutable ? `hosted:${JSON.stringify(immutable)}` : `bytes:${overlapImageHash(await readFile(file))}`;
           if (current !== identity) changed();
         }
