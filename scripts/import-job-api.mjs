@@ -293,6 +293,7 @@ function validateDetection(value) {
 }
 
 export function wardrobeImportApi(options = {}) {
+  let guardedImportJob = options.serverless && !options.readOnly ? options.guardedImportJob : undefined;
   let root;
   let dataDir;
   let jobsDir;
@@ -870,6 +871,8 @@ export function wardrobeImportApi(options = {}) {
   }
 
   async function handler(req, res, next) {
+    const guarded = guardedImportJob;
+    guardedImportJob = undefined;
     const url = new URL(req.url, "http://localhost");
     if (!url.pathname.startsWith("/api/import/")) return next();
     try {
@@ -1066,7 +1069,9 @@ export function wardrobeImportApi(options = {}) {
       }
       const match = url.pathname.match(/^\/api\/import\/jobs\/([a-f0-9-]{36})(?:\/(.*))?$/i);
       if (!match) return json(res, 404, { error: "Not found" });
-      const job = await loadJob(match[1]);
+      // Only this initial load can reuse the guard. Task failures and revision checks must read afresh.
+      const job = req.method === "POST" && guarded?.pathname === url.pathname && guarded.job.id === match[1]
+        ? guarded.job : await loadJob(match[1]);
       if (!job) return json(res, 404, { error: "Job not found" });
       const action = match[2] || "";
       if (!action && req.method === "GET") return json(res, 200, publicJob(job));
