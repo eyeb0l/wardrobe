@@ -531,21 +531,25 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
         await db.query("UPDATE wardrobe_storage_lease SET token = NULL, expires_at = '-infinity' WHERE id = 1 AND token = $1::uuid", [owner.token]);
       }
     },
-    async readTextFiles(files) {
+    async readTextFiles(files, { inlineOnly = false } = {}) {
       // Bound each batch to 1 MiB of file text (6 MiB after worst-case JSON
       // escaping). The stored size field may differ from the actual UTF-8 bytes.
       const result = [];
       const batchSize = 32;
       for (let offset = 0; offset < files.length; offset += batchSize) {
         const paths = files.slice(offset, offset + batchSize).map(canonical);
+        const limit = inlineOnly ? Math.min(128 * 1024, Math.floor(1024 * 1024 / paths.length)) : 32 * 1024;
         const rows = await db.query(`SELECT path,
-          CASE WHEN octet_length(text_content) <= 32768 THEN text_content END AS content
-          FROM wardrobe_files WHERE path = ANY($1::text[])`, [paths]);
+          CASE WHEN octet_length(text_content) <= $2 THEN text_content END AS content
+          FROM wardrobe_files WHERE path = ANY($1::text[])`, [paths, limit]);
         const contents = new Map(rows.map(row => [row.path, row.content]));
         const batch = await mapLimit(paths, 4, async (target) => {
           if (!contents.has(target)) return null;
           const text = contents.get(target);
           if (text !== null) return text;
+          // Let callers with per-file error handling do their own fallback.
+          // undefined means present but not inline; null still means missing.
+          if (inlineOnly) return undefined;
           // Present but not inline: preserve large files, Blob reads and EISDIR.
           try { return await store.readFile(target, "utf8"); }
           catch (failure) { if (failure.code === "ENOENT") return null; throw failure; }
