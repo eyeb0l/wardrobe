@@ -1,12 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import * as fs from "node:fs/promises";
 import path from "node:path";
+import sharp from "sharp";
+import { withStorage } from "./storage-fs.mjs";
 import { API, harness, plan } from "./test-helpers/outfit-harness.mjs";
 import { validateManifest } from "./outfit-storage.mjs";
 import { forecastDays, normalizeWeather, weatherFit, validStoredWeather } from "../shared/outfit-weather.mjs";
 import { outfitShortlist } from "../shared/outfit-shortlist.mjs";
 
+const { readFile, writeFile } = fs;
 const mild = { minTempC: 10, maxTempC: 18, rain: "light", note: "Light knit and loafers." };
 const day = (overrides = {}) => ({ date: "2026-11-01", code: 3, high: 15, low: 9, feelsHigh: 14, feelsLow: 8, rainChance: 10, precipitation: 0, ...overrides });
 const respond = (value) => Response.json({ output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(value) }] }] });
@@ -127,6 +130,59 @@ test("weather estimates fill missing details for saved looks without overwriting
   const calls = h.requests.length;
   assert.deepEqual(await h.request("POST", `${API}/weather/estimate`, { outfitIds: ["original-1"] }), { outfits: [], skipped: ["original-1"] });
   assert.equal(h.requests.length, calls);
+});
+
+test("weather estimates batch pending filenames and keep shared photos with the correct labels", async (t) => {
+  const ids = ["original-2", "original-4", "original-1"];
+  const h = await harness(t, { analysis: ids.map((id) => ({ id, weather: mild })) });
+  const [first, second, skipped, fourth] = h.originals;
+  fourth.image = "/api/import/outfits/original-1.png";
+  skipped.weather = { ...mild, source: "edited", updatedAt: "2026-10-01T10:00:00.000Z" };
+  await writeFile(path.join(h.dataDir, "outfits.json"), JSON.stringify({ version: 1, outfits: h.originals }));
+  const photo = async (outfit, color) => {
+    const png = await h.image(color);
+    await writeFile(path.join(h.dataDir, outfit.image), png);
+    const jpeg = await sharp(png).flatten().jpeg({ quality: 82 }).toBuffer();
+    return `data:image/jpeg;base64,${jpeg.toString("base64")}`;
+  };
+  const red = await photo(first, "#ff0000");
+  const blue = await photo(second, "#0000ff");
+  const batches = [];
+  const store = { ...fs, async containedFiles(directory, names) {
+    batches.push(names);
+    return new Map(names.toReversed().map((name) => [name, path.join(directory, name)]));
+  } };
+  const estimate = () => withStorage(store, () => h.request("POST", `${API}/weather/estimate`, {
+    outfitIds: [second.id, skipped.id, fourth.id, "missing-look", first.id],
+  }));
+  const result = await estimate();
+  assert.deepEqual(result.skipped, [skipped.id, "missing-look"]);
+  assert.deepEqual(result.outfits.map((item) => item.id), ids);
+  const [prompt, ...parts] = h.requests[0].request.input[0].content;
+  const looks = JSON.parse(prompt.text.split("\nLooks: ").at(-1));
+  assert.deepEqual(looks.map(({ label, id }) => [label, id]), ids.map((id, index) => [`LOOK ${index + 1}`, id]));
+  assert.deepEqual(parts.map((part) => part.text ?? part.image_url), ["LOOK 1", blue, "LOOK 2", red, "LOOK 3", red]);
+  assert.deepEqual((await estimate()).outfits, []);
+  assert.deepEqual(batches, [["original-2.png", "original-1.png"]]);
+  assert.equal(h.requests.length, 1);
+});
+
+test("missing photos, directories and escaping symlinks reject the whole weather batch before dispatch", async (t) => {
+  const h = await harness(t);
+  const file = path.join(h.dataDir, h.originals[1].image);
+  const estimate = async () => {
+    const result = await h.request("POST", `${API}/weather/estimate`, { outfitIds: ["original-1", "original-2"] }, 404);
+    assert.equal(result.error, "Asset is unavailable");
+    assert.equal(h.requests.length, 0);
+  };
+  await fs.rm(file);
+  await estimate();
+  await fs.mkdir(file);
+  await estimate();
+  await fs.rmdir(file);
+  await fs.symlink(path.join(h.root, "identity.png"), file);
+  await estimate();
+  await withStorage(fs, estimate);
 });
 
 test("weather estimates validate requests and provider output", async (t) => {

@@ -454,9 +454,8 @@ export function wardrobeOutfitApi(options = {}) {
   let weatherEstimate = null;
   const savedOutfit = (outfit) => ({ ...outfit, image: `${API}/images/${acceptedFilename(outfit.image)}` });
 
-  async function weatherImage(outfit) {
-    const filename = acceptedFilename(outfit.image);
-    const bytes = await readFile(await containedFile(imageDir, filename));
+  async function weatherImage(file) {
+    const bytes = await readFile(file);
     return sharp(bytes, { limitInputPixels: 64e6 }).rotate().resize({ width: 640, height: 640, fit: "inside", withoutEnlargement: true }).flatten({ background: "#f4f0e8" }).jpeg({ quality: 82 }).toBuffer();
   }
 
@@ -475,7 +474,14 @@ export function wardrobeOutfitApi(options = {}) {
         if (!outfit || outfit.weather) skipped.push(id); else pending.push(outfit);
       }
       if (!pending.length) return { outfits: [], skipped };
-      const images = await Promise.all(pending.map(weatherImage));
+      const names = pending.map((outfit) => acceptedFilename(outfit.image));
+      const files = await containedFiles(imageDir, names);
+      const photos = names.map((name) => {
+        const file = files.get(name);
+        if (!file) throw fail("Asset is unavailable", 404);
+        return file;
+      });
+      const images = await Promise.all(photos.map(weatherImage));
       const weatherEvidence = (outfit, lib) => ({
         name: String(outfit.name).slice(0, 120),
         occasion: outfit.occasion,
