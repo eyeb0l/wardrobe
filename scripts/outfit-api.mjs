@@ -558,14 +558,14 @@ Looks: ${JSON.stringify(looks)}`;
     return loaded.filter(Boolean);
   }
 
-  async function usedPairs(items, excludingJob = null, excludingOutfit = null, { fresh = false } = {}) {
+  async function usedPairs(items, excludingJob = null, excludingOutfit = null, { fresh = false, openJobs } = {}) {
     const pairs = new Set();
     const add = (outfit) => {
       const key = pairKey(outfit.garmentIds, items);
       if (key.includes("|")) pairs.add(key);
     };
     for (const item of (await manifest()).outfits) if (item.status === "accepted") add(item);
-    const activeJobs = fresh && options.serverless ? await freshOpenJobs(excludingJob) : [...jobs.values()];
+    const activeJobs = fresh && options.serverless ? await freshOpenJobs(excludingJob) : openJobs ?? [...jobs.values()];
     for (const job of activeJobs) {
       if (job.id === excludingJob) continue;
       for (const item of job.outfits) if (item.id !== excludingOutfit && !["accepted", "rejected"].includes(item.status)) add(item);
@@ -574,11 +574,22 @@ Looks: ${JSON.stringify(looks)}`;
   }
 
   async function configuration({ verifyImages = true } = {}) {
-    const [items, refs] = await Promise.all([inventory({ verifyImages }), references()]);
+    const hostedReader = options.serverless && options.readOnly;
+    let openJobs, items, refs;
+    try {
+      // Approval saves the manifest before closing the job. Read jobs first so
+      // usedPairs sees either the reservation or the newly accepted outfit.
+      if (hostedReader) openJobs = await freshOpenJobs();
+      [items, refs] = await Promise.all([inventory({ verifyImages }), references()]);
+    } catch (error) {
+      // Keep collection corruption ahead of job index or inventory failures.
+      if (hostedReader) await manifest();
+      throw error;
+    }
     const counts = Object.fromEntries(OUTFIT_PARTS.map((part) => [part, [...items.values()].filter((item) => item.part === part).length]));
     const hasApiKey = Boolean(setting("OPENAI_API_KEY").trim());
     const hasModelReference = refs.length > 0;
-    const combinations = outfitCombinations(items, await usedPairs(items));
+    const combinations = outfitCombinations(items, await usedPairs(items, null, null, { openJobs }));
     const availableCombinations = combinations.total;
     return { ready: hasApiKey && hasModelReference && availableCombinations > 0, hasApiKey, hasModelReference, modelReferences: await publicModelReferences(refs), counts, maxCount: 12, availableCombinations, garmentCombinations: combinations.byGarment, models: models(), imageChecks: imageCheckConfig("outfit-review", { ...process.env, ...options.env }) };
   }
@@ -1300,7 +1311,7 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
     try {
       ensureActive();
       if (req.method !== "GET") { ensureWritable(); assertSameOriginMutation(req); }
-      if (options.readOnly && url.pathname === `${API}/config`) await loadJobs();
+      if (options.readOnly && !options.serverless && url.pathname === `${API}/config`) await loadJobs();
       // History is the only route that lists completed hosted jobs.
       if ((options.readOnly || options.serverless) && url.pathname === `${API}/jobs` && req.method === "GET") await loadJobs(undefined, { all: true });
       if (url.pathname === API && req.method === "GET") {
