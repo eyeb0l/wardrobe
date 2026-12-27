@@ -593,6 +593,39 @@ test("reference discovery keeps the configured default and finds numbered PNGs i
   assert.ok(refreshed.modelReferences.some((reference) => reference.id === "model-reference-6"), "new photos appear without a server restart");
 });
 
+test("reference discovery keeps path checks for injected stores and nonstandard defaults", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "wardrobe-reference-store-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const data = path.join(root, "data");
+  const standard = path.join(data, "model-reference.png");
+  const numbered = path.join(data, "model-reference-2.png");
+  async function config(store, reference = standard, serverless = true) {
+    const plugin = wardrobeImportApi({ serverless, readOnly: true, env: {
+      WARDROBE_DATA_DIR: data, WARDROBE_MODEL_REFERENCE: reference,
+    } });
+    await plugin.configResolved({ root });
+    return callPluginWithStorage(plugin, store, "GET", "/api/import/config", undefined, 200);
+  }
+  const store = { ...fileSystem, root: data, hasSymlinks: false };
+  assert.deepEqual((await config(store)).modelReferences, [], "missing directory");
+  await mkdir(data);
+  await writeFile(numbered, "fixture");
+  const custom = await config(store, numbered);
+  assert.deepEqual(custom.modelReferences.map(({ id, editable }) => [id, editable]), [["default", false]]);
+
+  await writeFile(standard, "default");
+  for (const [adapter, serverless] of [[{ ...store, root }, true], [store, false]]) {
+    const realpath = t.mock.fn(fileSystem.realpath);
+    await config({ ...adapter, realpath }, standard, serverless);
+    assert.deepEqual(new Set(realpath.mock.calls.map(call => call.arguments[0])), new Set([standard, data]));
+  }
+
+  await rm(standard);
+  await symlink(numbered, standard);
+  const aliased = await config({ ...fileSystem, root: data });
+  assert.deepEqual(aliased.modelReferences.map(({ id }) => id), ["default"], "an undeclared capability cannot bypass alias checks");
+});
+
 const referenceUpload = async (width, height, background = "#886655", format = "jpeg") =>
   `data:image/${format};base64,${(await sharp({ create: { width, height, channels: 3, background } }).withMetadata({ exif: { IFD0: { Copyright: "private-camera" } } })[format]().toBuffer()).toString("base64")}`;
 
