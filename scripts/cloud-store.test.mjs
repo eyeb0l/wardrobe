@@ -72,6 +72,39 @@ test("cloud contained files batch fresh minimal metadata and reject unsafe or no
   await assert.rejects(h.store.containedFiles(`${CLOUD_ROOT}/../outside`, names), { code: "EACCES" });
 });
 
+test("cloud readdir checks the parent and lists immediate children in one metadata query", async (t) => {
+  const h = await harness(t);
+  const directory = `${CLOUD_ROOT}/jobs`;
+  const empty = `${directory}/dir`, file = `${directory}/file`, missing = `${directory}/missing`;
+  await h.store.withLease(async () => {
+    await h.store.mkdir(empty, { recursive: true });
+    await h.store.writeFile(file, "{}");
+  });
+  // Even stray descendants must not turn a missing path or a file into a directory.
+  await h.pg.query("INSERT INTO wardrobe_files (path, kind) VALUES ($1, 'dir'), ($2, 'dir')",
+    [`${file}/stray`, `${missing}/stray`]);
+  const responses = [], query = h.database.query;
+  h.database.query = async (...args) => {
+    const rows = await query(...args);
+    responses.push(rows);
+    return rows;
+  };
+  const list = async (target, withFileTypes) => {
+    responses.length = 0;
+    try { return await h.store.readdir(target, { withFileTypes }); }
+    finally { assert.equal(responses.length, 1, `one query for ${target}`); }
+  };
+  for (const withFileTypes of [false, true]) {
+    const entries = await list(directory, withFileTypes);
+    assert.deepEqual(withFileTypes ? entries.map(entry => entry.name) : entries, ["dir", "file"]);
+    const columns = withFileTypes ? ["kind", "path", "size", "updated_at"] : ["path"];
+    for (const row of responses[0]) assert.deepEqual(Object.keys(row).sort(), columns);
+    assert.deepEqual(await list(empty, withFileTypes), []);
+    await assert.rejects(list(file, withFileTypes), { code: "ENOTDIR", path: file });
+    await assert.rejects(list(missing, withFileTypes), { code: "ENOENT", path: missing });
+  }
+});
+
 test("cloud file metadata excludes stored contents and stays fresh after replacement and deletion", async (t) => {
   const h = await harness(t);
   const directory = `${CLOUD_ROOT}/metadata`, file = `${directory}/state.json`;
