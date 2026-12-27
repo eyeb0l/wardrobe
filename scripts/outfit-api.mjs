@@ -10,7 +10,7 @@ import { MODELED_UPLOAD_BODY_BYTES } from "../shared/modeled-upload.mjs";
 import { DEFAULT_MODELED_MODEL, IMAGE_MODERATION, imageComplexity, providerAdvice } from "./image-request.mjs";
 import { prepareMarkup } from "./photo-markup.mjs";
 import { buildMarkupEditPrompt, NATURAL_POSE } from "./modeled-photo-prompts.mjs";
-import { atomicJson, readManifest, acceptedFilename, validateJob, publishCandidateImage, publishImage } from "./outfit-storage.mjs";
+import { atomicJson, readManifest, readManifestWithStatus, acceptedFilename, validateJob, publishCandidateImage, publishImage } from "./outfit-storage.mjs";
 import { outfitCutoutPreview } from "./outfit-cutouts.mjs";
 import { readLibrary, publicLibraryItem, withLibraryLock } from "./wardrobe-library.mjs";
 import { WORN_LOOK_PARTS, wornLookIssue, matchingSavedLook } from "../shared/worn-look.mjs";
@@ -1685,11 +1685,14 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
         importedDir = path.join(dataDir, "imported");
         if (!options.readOnly) await Promise.all([jobsDir, imageDir, importedDir].map((directory) => mkdir(directory, { recursive: true })));
         if (options.readOnly) return;
-        const saved = await manifest();
+        const { value: saved, existed } = await readManifestWithStatus(dataDir);
         // Establish the empty manifest before creating any job/image artifacts,
         // so later ENOENT is recognizable as loss rather than a new collection.
-        try { await stat(path.join(dataDir, "outfits.json")); }
-        catch (error) { if (error.code !== "ENOENT") throw error; await atomicJson(path.join(dataDir, "outfits.json"), saved); }
+        if (!(options.serverless && currentStorage() && existed)) {
+          const file = path.join(dataDir, "outfits.json");
+          try { await stat(file); }
+          catch (error) { if (error.code !== "ENOENT") throw error; await atomicJson(file, saved); }
+        }
         await loadJobs(saved);
       } catch (error) {
         await releaseStore?.();
