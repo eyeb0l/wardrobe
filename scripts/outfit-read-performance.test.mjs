@@ -121,6 +121,49 @@ test('accepted list, image 304 and accessory checks do not hydrate historical jo
   t.diagnostic(`Local database calls with 0 or 25 jobs: list=${baseline[0].queries}, original 304=${baseline[1].queries}, accessories=${baseline[2].queries}`);
 });
 
+test('the outfit list batches accepted and removed image versions, including on 304', async t => {
+  const h = await harness(t);
+  const [saved] = h.manifest.outfits;
+  const missing = { ...saved, id: 'missing', image: `${API}/images/missing.png` };
+  const older = { ...saved, id: 'older', status: 'removed', removedAt: timestamp };
+  const newer = { ...older, id: 'newer', removedAt: '2026-09-21T00:00:00.000Z', image: `${API}/images/newer.png` };
+  const sharedFile = `${CLOUD_ROOT}/outfit-images/saved-look.png`;
+  const newerFile = `${CLOUD_ROOT}/outfit-images/newer.png`;
+  await h.store.withLease(() => h.store.writeFile(newerFile, h.png));
+  const versions = await h.store.imageVersions([sharedFile, newerFile]);
+  assert.equal(versions.size, 2);
+  const accepted = [{ ...saved, imageVersions: { image: versions.get(sharedFile) } }, { ...missing, imageVersions: {} }];
+  const removed = [{ ...newer, imageVersions: { image: versions.get(newerFile) } }, { ...older, imageVersions: { image: versions.get(sharedFile) } }];
+  const counts = {};
+  const list = async (label, headers = {}) => {
+    h.reset();
+    const response = await h.request(API, { headers });
+    counts[label] = h.queries.filter(query => queriesMention([query], ['/outfit-images/'])).length;
+    assert.equal(h.reads.length, 0);
+    assert.equal(response.headers['cache-control'], 'no-store');
+    return response;
+  };
+  for (const [label, records, outfits, removedOutfits] of [
+    ['mixed', [{ ...older, image: 'outfit-images/saved-look.png' }, saved, newer, missing], accepted, removed],
+    ['accepted', [saved, missing], accepted, []],
+    ['removed', [older, newer], [], removed],
+    ['empty', [], [], []],
+  ]) {
+    await h.store.withLease(() => h.store.writeFile(`${CLOUD_ROOT}/outfits.json`, JSON.stringify({ version: 1, outfits: records })));
+    const response = await list(label);
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.body, { version: 1, outfits, removedOutfits, plans: [], plansRevision: 'initial', garmentWears: [] });
+    if (label === 'mixed') {
+      const unchanged = await list('conditional', { 'if-none-match': response.headers.etag });
+      assert.equal(unchanged.status, 304);
+      assert.equal(unchanged.headers.etag, response.headers.etag);
+      assert.equal(unchanged.body, undefined);
+    }
+  }
+  t.diagnostic(`Outfit image metadata queries: ${JSON.stringify(counts)}`);
+  assert.deepEqual(counts, { mixed: 1, conditional: 1, accepted: 1, removed: 1, empty: 0 });
+});
+
 test('accepted image checks revalidate manifest membership and source existence before 304', async t => {
   const h = await harness(t);
   const plugin = await h.makePlugin();
