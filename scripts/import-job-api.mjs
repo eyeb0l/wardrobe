@@ -7,7 +7,7 @@ import { generationAttempt, finishGenerationAttempt, garmentTelemetry, manualTel
 import { readLibrary, withLibraryLock, publicLibraryItem, saveLibraryEdit, deleteLibraryItem, completeDeletedImportCleanup, migrateLibraryEdits, reorderLibrary, setLibraryAvailability, editableFields } from './wardrobe-library.mjs';
 import { resetOrderOnCategoryChange, WARDROBE_PARTS } from '../shared/wardrobe-order.mjs';
 import { randomUUID } from "node:crypto";
-import { copyFile, mkdir, readFile, readdir, realpath, rm, stat, writeFile, containedFiles } from "./storage-fs.mjs";
+import { copyFile, currentStorage, mkdir, readFile, readdir, realpath, rm, stat, writeFile, containedFiles } from "./storage-fs.mjs";
 import { decisionsConfig, hashEvidence } from "./decisions.mjs";
 import { checkDecisionImages } from "./decision-checks.mjs";
 import { decisionUsageLog } from "./decision-usage.mjs";
@@ -39,6 +39,7 @@ const DEFAULT_DETECTION_MODEL = "gpt-6.1-terra";
 const RETRY_VISION_MODEL = "gpt-6.1-sol";
 const RETRY_VISION_EFFORT = "medium";
 const DETECTION_OUTPUT_LIMIT = 16_384;
+const JOB_ID = /^[a-f0-9-]{36}$/i;
 const REQUEST_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const MAX_POLLED_JOBS = 32;
 
@@ -417,10 +418,18 @@ export function wardrobeImportApi(options = {}) {
     };
   }
 
+  const jobFile = (id) => path.join(jobsDir, id, "job.json");
   async function loadJob(id) {
-    if (!/^[a-f0-9-]{36}$/i.test(id)) return null;
-    try { return JSON.parse(await readFile(path.join(jobsDir, id, "job.json"), "utf8")); }
+    if (!JOB_ID.test(id)) return null;
+    try { return JSON.parse(await readFile(jobFile(id), "utf8")); }
     catch (error) { if (error.code === "ENOENT") return null; throw error; }
+  }
+
+  async function loadJobs(ids) {
+    const store = currentStorage();
+    if (!store?.readTextFiles || ids.length < 2) return Promise.all(ids.map(loadJob));
+    const texts = await store.readTextFiles(ids.map(jobFile));
+    return texts.map(text => text === null ? null : JSON.parse(text));
   }
 
   async function saveJob(job) {
@@ -1053,15 +1062,15 @@ export function wardrobeImportApi(options = {}) {
         if (!ids.length || ids.length > MAX_POLLED_JOBS || ids.some((id) => !REQUEST_ID.test(id))) {
           throw Object.assign(new Error(`Request between 1 and ${MAX_POLLED_JOBS} valid job IDs.`), { status: 400 });
         }
-        const loaded = await Promise.all(ids.map((id) => loadJob(id)));
+        const loaded = await loadJobs(ids);
         return json(res, 200, { jobs: loaded.filter(Boolean).map(publicJob), missing: ids.filter((id, index) => !loaded[index]) });
       }
       if (url.pathname === API_ROOT && req.method === "GET") {
         const ids = await readdir(jobsDir).catch((error) => {
-        if (error.code === "ENOENT") return [];
-        throw error;
-      });
-        const loadedJobs = (await Promise.all(ids.map((id) => loadJob(id)))).filter(Boolean);
+          if (error.code === "ENOENT") return [];
+          throw error;
+        });
+        const loadedJobs = (await loadJobs(ids.filter(id => JOB_ID.test(id)))).filter(Boolean);
         const hiddenJobs = loadedJobs.filter((job) => job.status === "complete" || job.stages.crop?.status === "rejected" || job.stages.garment.status === "rejected" || job.stages.modeled.status === "rejected");
         if (!options.serverless) await Promise.all(hiddenJobs.map((job) => rm(path.join(jobsDir, job.id), { recursive: true, force: true })));
         const jobs = loadedJobs.filter((job) => !hiddenJobs.includes(job)).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
