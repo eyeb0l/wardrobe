@@ -1054,13 +1054,22 @@ export function wardrobeImportApi(options = {}) {
         const canUseOriginal = await recommendOriginal(normalizedImage, analysis);
         const jobs = [];
         const dimensions = detected.length ? await sharp(normalizedImage).metadata() : null;
+        const storage = currentStorage();
+        let firstOriginal;
         for (const metadata of detected) {
           const id = randomUUID();
           const dir = path.join(jobsDir, id); await mkdir(dir, { recursive: true });
           const originalFile = "original.png";
           const cropFile = "crop.png";
           const croppedImage = await cropDetectedItem(normalizedImage, metadata.boundingBox, dimensions);
-          await writeFile(path.join(dir, originalFile), normalizedImage);
+          const originalPath = path.join(dir, originalFile);
+          // Under the same writer lease, each job can reference this upload's
+          // immutable Blob at its own path. Local originals remain separate writes.
+          if (firstOriginal) await copyFile(firstOriginal, originalPath);
+          else {
+            await writeFile(originalPath, normalizedImage);
+            if (storage?.imageIdentity && storage.copyFile) firstOriginal = originalPath;
+          }
           await writeFile(path.join(dir, cropFile), croppedImage);
           const now = new Date().toISOString();
           const cropStage = { ...stageState(), status: "review", assetUrl: `${ASSET_ROOT}/${id}/${cropFile}`, updatedAt: now };
