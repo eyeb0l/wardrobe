@@ -284,8 +284,8 @@ export function wardrobeOutfitApi(options = {}) {
     return reference;
   }
 
-  async function inventory({ verifyImages = true, verifyImageIds, expectedImageHashes, parts = OUTFIT_PARTS } = {}) {
-    const records = await readJson(path.join(dataDir, "library.json"), []);
+  async function inventory({ verifyImages = true, verifyImageIds, expectedImageHashes, parts = OUTFIT_PARTS, records: validatedRecords } = {}) {
+    const records = validatedRecords ?? await readJson(path.join(dataDir, "library.json"), []);
     if (!Array.isArray(records)) throw fail("The wardrobe library is invalid. Restore library.json before generating.", 503);
     // Fetch fresh file metadata once for the eligible names. Keep records in
     // order: a missing/corrupt first duplicate must not mask a later valid one.
@@ -1038,7 +1038,9 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
       if (ids.some(id => !entry.garmentIds.includes(id))) throw fail("Choose pieces recorded in this wear entry.");
       const library = await readLibrary(path.join(dataDir, "library.json"));
       if (expected.some(piece => { const item = library.find(item => item.id === piece.id); return !item || publicLibraryItem(item).revision !== piece.revision; })) throw fail("A selected piece changed. Refresh your wardrobe and review the look before saving.", 409);
-      const items = await inventory({ verifyImageIds: new Set(ids), parts: WORN_LOOK_PARTS });
+      // The hosted writer still holds the lease and library lock from the revision check.
+      const items = await inventory({ verifyImageIds: new Set(ids), parts: WORN_LOOK_PARTS,
+        records: options.serverless && currentStorage() ? library : undefined });
       const pieces = ids.map(id => items.get(id));
       const issue = wornLookIssue(pieces);
       if (issue) throw fail(issue, pieces.some(piece => !piece) ? 409 : 400);

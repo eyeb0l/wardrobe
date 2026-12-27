@@ -8,6 +8,7 @@ import sharp from "sharp";
 import { randomUUID } from "node:crypto";
 import { wardrobeOutfitApi } from "./outfit-api.mjs";
 import { withStorage } from "./storage-fs.mjs";
+import { publicLibraryItem } from "./wardrobe-library.mjs";
 import { API, harness, plan } from "./test-helpers/outfit-harness.mjs";
 
 async function hostedHarness(t, options = {}) {
@@ -56,6 +57,59 @@ test("hosted activity persists across fresh writers and read-only instances with
   await h.request(reader, "POST", `${API}/original-1/favourite`, { favourite: false }, 409);
   assert.deepEqual(h.scheduled, []);
   assert.deepEqual(h.requests, []);
+});
+
+test("hosted worn-look saves reuse only the current request's validated library", async (t) => {
+  const h = await hostedHarness(t);
+  const writer = await h.makePlugin();
+  const garmentIds = ["top-3", "bottom-1"];
+  const { event } = await h.request(writer, "POST", `${API}/garment-wears`, {
+    requestId: randomUUID(), date: "2026-01-04", timezoneOffset: 0, garmentIds,
+  });
+  const library = await localFs.realpath(path.join(h.dataDir, "library.json"));
+  const manifest = path.join(h.dataDir, "outfits.json");
+  const before = await readFile(manifest, "utf8");
+  const revisions = records => garmentIds.map(id => ({ id, revision: publicLibraryItem(records.find(item => item.id === id)).revision }));
+  const body = { requestId: randomUUID(), name: "Weekend", occasion: "Casual", garmentIds, expectedPieces: revisions(h.items) };
+  const counts = {};
+  async function save(label, payload, status, plugin = writer) {
+    counts[label] = 0;
+    const storage = { ...localFs, readFile(file, ...args) {
+      if (file === library) counts[label]++;
+      return readFile(file, ...args);
+    } };
+    return withStorage(storage, () => h.request(plugin, "POST", `${API}/garment-wears/${event.id}/look`, payload, status));
+  }
+
+  const stale = body.expectedPieces.map(piece => ({ ...piece, revision: "stale" }));
+  assert.match((await save("stale", { ...body, expectedPieces: stale }, 409)).error, /selected piece changed/);
+  for (const [label, extra] of [["malformed", null], ["duplicate", h.items[0]]]) {
+    await writeFile(library, JSON.stringify([...h.items, extra]));
+    assert.match((await save(label, body, 503)).error, /wardrobe library is invalid/);
+  }
+  const hidden = h.items.map(item => item.id === "top-3" ? { ...item, hidden: true } : item);
+  await writeFile(library, JSON.stringify(hidden));
+  assert.match((await save("hidden", { ...body, expectedPieces: revisions(hidden) }, 409)).error, /no longer available/);
+  await writeFile(library, JSON.stringify(h.items));
+  const image = path.join(h.dataDir, "imported", "top-3.png");
+  await writeFile(image, "corrupt");
+  assert.match((await save("corrupt", body, 409)).error, /no longer available/);
+  assert.equal(await readFile(manifest, "utf8"), before);
+  await writeFile(image, h.bytesById.get("top-3"));
+
+  const saved = await save("created", body, 200);
+  assert.equal(saved.created, true);
+  assert.deepEqual(await save("replay", body, 200), saved);
+  assert.match((await save("conflict", { ...body, name: "Different" }, 409)).error, /already used/);
+  const another = { ...body, requestId: randomUUID() };
+  assert.deepEqual(await save("matching", another, 200), { ...saved, created: false });
+  await writer.closeBundle();
+  const local = await h.makePlugin({ serverless: false });
+  assert.deepEqual(await save("local", another, 200, local), { ...saved, created: false });
+  assert.deepEqual(counts, {
+    stale: 1, malformed: 1, duplicate: 1, hidden: 1, corrupt: 1,
+    created: 1, replay: 0, conflict: 0, matching: 1, local: 2,
+  });
 });
 
 test("hosted scheduling finishes before acceptance and never starts background generation", async (t) => {
