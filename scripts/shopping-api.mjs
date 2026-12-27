@@ -13,6 +13,7 @@ import { compareShoppingOverlap, shoppingOverlapReady, overlapImageHash, overlap
 import { decideShoppingVerdict } from "./shopping-verdict.mjs";
 import { SHOPPING_FRAME_INVARIANCE, SHOPPING_VALUE_EXPLANATION, shoppingDecisionLead, shoppingContextRequest, validateShoppingContext } from "./shopping-policy.mjs";
 import { modelReferenceImageUrl, publicModelReferences } from "./model-reference-url.mjs";
+import { modelReferenceExtras } from "./model-reference-extras.mjs";
 import { generateTryOn } from "./shopping-try-on.mjs";
 
 const API = "/api/shopping";
@@ -154,19 +155,7 @@ export function wardrobeShoppingApi(options = {}) {
     }
     catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code) && error.status !== 404) throw error; }
     const entries = await readdir(dataDir, { withFileTypes: true }).catch((error) => { if (error.code === "ENOENT") return []; throw error; });
-    for (const entry of entries) {
-      const number = Number(entry.name.match(/^model-reference-([1-9]\d*)\.png$/)?.[1]);
-      if (!entry.isFile() || !Number.isSafeInteger(number) || number < 2 || path.join(dataDir, entry.name) === defaultPath) continue;
-      try {
-        const file = await containedFile(dataDir, entry.name);
-        if (defaultReal && file === defaultReal) continue;
-        result.push({ id: `model-reference-${number}`, label: `Reference ${number}`, number, file });
-      }
-      catch (error) { if (error.code !== "ENOENT" && error.status !== 404) throw error; }
-    }
-    // Resolve paths without downloading unselected references. Analysis fully
-    // validates the selected image while preparing its provider input below.
-    return result.sort((a, b) => (a.number || 0) - (b.number || 0));
+    return result.concat(await modelReferenceExtras(dataDir, entries, defaultPath, defaultReal));
   }
 
   async function loadInventory() {

@@ -7,6 +7,7 @@ import sharp from 'sharp';
 import { createCloudStore, CLOUD_ROOT } from './cloud-store.mjs';
 import { withStorage } from './storage-fs.mjs';
 import { wardrobeOutfitApi } from './outfit-api.mjs';
+import { wardrobeShoppingApi } from './shopping-api.mjs';
 
 const API = '/api/outfits';
 const timestamp = '2026-09-20T00:00:00.000Z';
@@ -57,8 +58,8 @@ async function harness(t) {
     await store.writeFile(`${CLOUD_ROOT}/outfits.json`, JSON.stringify(manifest));
   });
   const instances = [];
-  const makePlugin = async (targetStore = store) => {
-    const plugin = wardrobeOutfitApi({ serverless: true, readOnly: true,
+  const makePlugin = async (targetStore = store, createPlugin = wardrobeOutfitApi) => {
+    const plugin = createPlugin({ serverless: true, readOnly: true,
       env: { WARDROBE_DATA_DIR: CLOUD_ROOT, WARDROBE_MODEL_REFERENCE: `${CLOUD_ROOT}/model-reference.png`, OPENAI_API_KEY: 'test-key' },
       fetch: () => assert.fail('read-only routes never call a provider'),
     });
@@ -296,6 +297,31 @@ test('settings batch garment metadata and refresh changed and deleted paths with
   await h.store.withLease(() => h.store.writeFile(`${CLOUD_ROOT}/library.json`, JSON.stringify(h.records.map(record => ({ ...record, hidden: true })))));
   assert.equal((await h.request(`${API}/config`, { plugin })).body.counts.upperbody, 0);
   t.diagnostic(`Local settings database calls with 3 or 63 garments: ${baselineQueries}`);
+});
+
+test('outfit and shopping settings batch numbered references without image reads', async t => {
+  const h = await harness(t);
+  const routes = [
+    [`${API}/config`, await h.makePlugin()],
+    ['/api/shopping/config', await h.makePlugin(h.store, wardrobeShoppingApi)],
+  ];
+  const counts = [];
+  const numbers = [];
+  for (const additions of [[], [10], [2, 3, 4, 5, 6, 7, 8, 9]]) {
+    await h.store.withLease(async () => {
+      for (const number of additions) await h.store.writeFile(`${CLOUD_ROOT}/model-reference-${number}.png`, h.png);
+    });
+    numbers.push(...additions);
+    numbers.sort((a, b) => a - b);
+    const results = await measure(h, routes.map(([url, plugin]) => [url, { plugin }, 200]));
+    for (const { url, response } of results) {
+      assert.deepEqual(response.body.modelReferences.map(ref => ref.id), ['default', ...numbers.map(n => `model-reference-${n}`)], url);
+    }
+    counts.push(results.map(result => result.queries));
+    t.diagnostic(`Config database calls with ${numbers.length} extras: outfits=${counts.at(-1)[0]}, shopping=${counts.at(-1)[1]}`);
+  }
+  assert.deepEqual(counts[1], counts[0].map(count => count + 1), 'one extra metadata query for numbered photos');
+  assert.deepEqual(counts[2], counts[1], 'metadata queries do not grow per numbered photo');
 });
 
 test('lazy jobs preserve reservations and corruption warnings and refresh reused readers', async t => {

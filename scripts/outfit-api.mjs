@@ -25,6 +25,7 @@ import { mapLimit } from "./map-limit.mjs";
 import { contactThumbnail, contactTiles } from "./contact-tiles.mjs";
 import { WEATHER_BATCH, WEATHER_GUIDANCE, WEATHER_SCHEMA, normalizeWeather, weatherRecord } from "../shared/outfit-weather.mjs";
 import { publicModelReferences } from "./model-reference-url.mjs";
+import { modelReferenceExtras } from "./model-reference-extras.mjs";
 import { OUTFIT_PARTS, pairKey, validateSelection } from "../shared/outfit-selection.mjs";
 
 const API = "/api/outfits";
@@ -274,18 +275,7 @@ export function wardrobeOutfitApi(options = {}) {
     }
     catch (error) { if (error.code !== "ENOENT") throw error; }
     const entries = await readdir(dataDir, { withFileTypes: true });
-    for (const entry of entries) {
-      const match = entry.name.match(/^model-reference-([1-9]\d*)\.png$/);
-      const number = Number(match?.[1]);
-      if (!entry.isFile() || !Number.isSafeInteger(number) || number < 2 || path.join(dataDir, entry.name) === defaultPath) continue;
-      try {
-        const file = await containedFile(dataDir, entry.name);
-        if (defaultReal && file === defaultReal) continue;
-        result.push({ id: `model-reference-${number}`, label: `Reference ${number}`, number, file });
-      }
-      catch (error) { if (error.code !== "ENOENT" && error.status !== 404) throw error; }
-    }
-    return result.sort((a, b) => (a.number || 0) - (b.number || 0));
+    return result.concat(await modelReferenceExtras(dataDir, entries, defaultPath, defaultReal));
   }
 
   async function resolveReference(id) {
