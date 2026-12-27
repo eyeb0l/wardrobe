@@ -36,6 +36,51 @@ const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const sentSheets = (h) => h.calls[0].input[0].content.filter((item) => item.type === "input_image").map((item) => digest(Buffer.from(item.image_url.split(",")[1], "base64")));
 const expectedSheets = async (h, items) => (await outfitContactSheets(items.map((item) => ({ ...item, file: path.join(h.dataDir, "imported", `${item.id}.png`) })))).map(digest);
 
+async function runCountingManifestReads(h) {
+  const manifestFile = path.join(await fs.realpath(h.dataDir), "outfits.json");
+  const reads = { beforeFetch: 0, afterFetch: 0 };
+  const storage = { ...fs, readFile(file, ...args) {
+    if (file === manifestFile) reads[h.calls.length ? "afterFetch" : "beforeFetch"]++;
+    return fs.readFile(file, ...args);
+  } };
+  const more = await withStorage(storage, h.run);
+  return { more, ...reads };
+}
+
+for (const restore of [false, true]) test(`hosted planning counts removed looks without reserving them (restore during planning: ${restore})`, async (t) => {
+  const h = await planningHarness(t, async () => {
+    if (restore) await save("accepted");
+  });
+  const save = (status) => fs.writeFile(path.join(h.dataDir, "outfits.json"), JSON.stringify({
+    version: 1, outfits: [h.originals[0], { ...h.originals[1], garmentIds: plan().garmentIds, status }],
+  }));
+  await save("removed");
+  const result = await runCountingManifestReads(h);
+  assert.equal(h.calls.length, 1);
+  const prompt = h.calls[0].input[0].content[0].text;
+  assert.deepEqual(JSON.parse(prompt.match(/^Excluded top-and-bottom pairs: (.+)$/m)[1]), [["bottom-1", "top-1"]]);
+  const inventory = JSON.parse(prompt.match(/^Inventory: (.+)$/m)[1]);
+  const usage = Object.fromEntries(inventory.map(({ id, previousUsage }) => [id, previousUsage]));
+  assert.deepEqual([usage["top-1"], usage["top-3"], usage["bottom-1"], usage["bottom-2"]], [1, 1, 2, 0]);
+  const state = await h.request("GET", `${API}/jobs/${h.job.id}`);
+  if (restore) {
+    assert.deepEqual([state.status, state.outfits.length], ["failed", 0]);
+    assert.match(state.error, /saved or queued while planning/);
+  } else assert.equal(state.outfits[0].status, "planned");
+  // The transition and pair check each read fresh data. Recording a conflict adds another transition.
+  assert.deepEqual(result, { more: !restore, beforeFetch: 1, afterFetch: restore ? 3 : 2 });
+});
+
+test("hosted planning skips usage counting when the model reference disappears", async (t) => {
+  const h = await planningHarness(t);
+  await fs.rm(path.join(h.root, "identity.png"));
+  // One read for pair exclusions and one to reconcile the failure transition.
+  assert.deepEqual(await runCountingManifestReads(h), { more: false, beforeFetch: 2, afterFetch: 0 });
+  assert.equal(h.calls.length, 0);
+  const state = await h.request("GET", `${API}/jobs/${h.job.id}`);
+  assert.match(state.error, /Selected model reference is unavailable/);
+});
+
 test("planning reads each cutout once for contact sheets and rechecks only selected inputs before commitment", async (t) => {
   assert.equal(isImportedCutout("C:\\Users\\alice\\custom-data\\imported\\top-1.png", path.win32), true);
   assert.equal(isImportedCutout("C:\\Users\\alice\\custom-data\\outfit-images\\original-1.png", path.win32), false);
