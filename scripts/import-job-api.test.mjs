@@ -1376,10 +1376,16 @@ test("a 2.5 model configured for every stage never receives complexity, which it
 test("a marked modelled edit keeps the scene, sends the photo first and clears its marks", async (t) => {
   const h = await harness(t, { OPENAI_IMAGE_MODEL: "gpt-image-2.6-sunburst" });
   const job = await modeledReview(h);
+  // Review is visible while the local task still holds its lock to finish telemetry.
+  const running = globalThis[Symbol.for("wardrobe.import-api.in-flight.v1")].get(path.resolve(h.root, "data", "jobs"));
+  assert.ok(running, "the local jobs directory has an in-flight registry");
+  const lock = `${job.id}:modeled`;
+  await running.get(lock);
   const stage = job.stages.modeled;
   const regenerate = `/api/import/jobs/${job.id}/stages/modeled/regenerate`;
   const body = { prompt: "Remove the invented zip.", markup: await importMarks(h), baseImage: stage.assetUrl };
-  await h.request("POST", regenerate, { ...body, baseImage: "/api/import/assets/other/old.png" }, 409);
+  const stale = await h.request("POST", regenerate, { ...body, baseImage: "/api/import/assets/other/old.png" }, 409);
+  assert.equal(stale.error, "The photo changed. Review the latest image before marking it.");
   await h.request("POST", regenerate, { ...body, prompt: " " }, 400);
   await h.request("POST", regenerate, { ...body, markup: "not-an-image" }, 400);
   await h.request("POST", `/api/import/jobs/${job.id}/stages/garment/regenerate`, body, [400, 409]);
@@ -1388,6 +1394,7 @@ test("a marked modelled edit keeps the scene, sends the photo first and clears i
 
   await h.request("POST", regenerate, body, 202);
   const saved = await h.waitForStage(job.id, "modeled");
+  await running.get(lock);
   assert.equal(saved.internal.modeledMarkup, undefined, "success clears the stored marks");
   assert.equal(h.requests.filter((entry) => entry.type === "setting").length, plans, "no scene is replanned");
   const edits = h.requests.filter((entry) => entry.type === "edit");
@@ -1408,6 +1415,7 @@ test("a marked modelled edit keeps the scene, sends the photo first and clears i
   // A later plain regeneration replans and sends no marks.
   await h.request("POST", regenerate, { prompt: "Use morning light" }, 202);
   await h.waitForStage(job.id, "modeled");
+  await running.get(lock);
   const plain = h.requests.filter((entry) => entry.type === "edit").at(-1);
   assert.equal(plain.form.has("markup"), false);
   assert.deepEqual(plain.images.map((image) => image.name), ["model.png", "garment.png"]);
