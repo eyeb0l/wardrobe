@@ -1,6 +1,6 @@
 import { generationAttempt, garmentTelemetry, manualTelemetry } from "./generation-telemetry.mjs";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, realpath, stat, writeFile, imageIdentity, containedFiles, currentStorage } from "./storage-fs.mjs";
+import { mkdir, readFile, readdir, realpath, stat, writeFile, imageIdentity, originalImage, containedFiles, currentStorage } from "./storage-fs.mjs";
 import path from "node:path";
 import sharp from "sharp";
 import { sendImage, withImageVersions } from "./display-image.mjs";
@@ -361,13 +361,14 @@ export function wardrobeOutfitApi(options = {}) {
   async function accessorySource(id, { readImage = true } = {}) {
     const { outfit, file } = await accessoryImage(id);
     const context = JSON.stringify({ name: String(outfit.name || "").slice(0, 120), occasion: outfit.occasion, reason: String(outfit.reason || "").slice(0, 600) });
-    // The hosted identity is a fresh database lookup of an immutable Blob URL.
-    // Keep a portable content hash too, since restore can assign a new URL and
-    // local files do not have an immutable identity.
-    const identity = await imageIdentity(file);
+    // Share the hosted lookup for bytes and identity only when we can recheck
+    // the path after download. Local files and restores still need the hash.
+    const store = currentStorage();
+    const snapshot = readImage && store?.originalImage && store.imageIdentity ? await originalImage(file) : null;
+    const identity = snapshot ? snapshot.identity : await imageIdentity(file);
     const source = { context, imageIdentity: identity, contextHash: imageHash(context), model: models().vision, recipeVersion: accessoryRecipeVersion };
     if (readImage) {
-      source.bytes = await readFile(file);
+      source.bytes = snapshot ? snapshot.bytes : await readFile(file);
       source.imageHash = imageHash(source.bytes);
       if (identity && identity !== await imageIdentity(file)) throw fail("The outfit photo changed. Request suggestions for the updated look.", 409);
     }

@@ -134,10 +134,14 @@ test("a cache schema change during generation cannot be overwritten by the late 
 function immutableStorage() {
   const revisions = new Map();
   const reads = [];
+  const identity = (file) => `blob-sha256:fixture-${path.basename(file)}-${revisions.get(path.basename(file)) || 0}`;
   const store = { ...localFs,
     async imageIdentity(file) {
       await localFs.stat(file); // A stale cache must never bypass current existence.
-      return `blob-sha256:fixture-${path.basename(file)}-${revisions.get(path.basename(file)) || 0}`;
+      return identity(file);
+    },
+    async originalImage(file) {
+      return { identity: identity(file), bytes: await store.readFile(file) };
     },
     async readFile(file, ...args) {
       const value = await localFs.readFile(file, ...args);
@@ -151,7 +155,9 @@ function immutableStorage() {
 test("immutable accessory cache hits read no image bodies across five fresh plugin instances", async (t) => {
   const h = await harness(t, { analysis: response });
   const storage = immutableStorage();
+  const identities = t.mock.method(storage.store, "imageIdentity");
   await storage.run(() => h.request("POST", endpoint, {}));
+  assert.equal(identities.mock.callCount(), 3, "check cache, recheck after snapshot download, validate before saving");
   assert.deepEqual(storage.reads, [h.output.length], "generation reads the source once; immutable identity validates the commit");
   storage.reads.length = 0;
   for (let index = 0; index < 5; index++) {
@@ -162,6 +168,32 @@ test("immutable accessory cache hits read no image bodies across five fresh plug
   assert.deepEqual(storage.reads, []);
   assert.equal(h.requests.length, 1);
   assert.match((await readCache(h)).outfits["original-1"].imageIdentity, /^blob-sha256:/);
+});
+
+test("a replacement during accessory download is rejected before reserving a call", async (t) => {
+  const reservations = [];
+  const h = await harness(t, { analysis: response, beforePaidCall: (kind) => reservations.push(kind) });
+  const storage = immutableStorage();
+  const snapshot = storage.store.originalImage;
+  storage.store.originalImage = async (file) => {
+    const captured = await snapshot(file);
+    storage.replace(file);
+    return captured;
+  };
+  const result = await storage.run(() => h.request("POST", endpoint, {}, 409));
+  assert.match(result.error, /photo changed/);
+  assert.deepEqual(reservations, []);
+  assert.equal(h.requests.length, 0);
+  await assert.rejects(readFile(cacheFile(h)), { code: "ENOENT" });
+});
+
+test("accessory snapshots without identity revalidation fall back to portable hashes", async (t) => {
+  const h = await harness(t, { analysis: response });
+  const storage = immutableStorage();
+  delete storage.store.imageIdentity;
+  storage.store.originalImage = () => assert.fail("cannot revalidate a snapshot");
+  assert.deepEqual((await storage.run(() => h.request("POST", endpoint, {}))).suggestions, accessoryIdeas);
+  assert.deepEqual(storage.reads, [h.output.length, h.output.length], "hash the source again before saving");
 });
 
 test("legacy and restored accessory caches retain portable hashes and promote identities only on explicit requests", async (t) => {
@@ -192,6 +224,7 @@ test("legacy and restored accessory caches retain portable hashes and promote id
 test("immutable identity does not hide changed context, replacement bytes or deletion", async (t) => {
   const h = await harness(t, { analysis: response });
   const storage = immutableStorage();
+  delete storage.store.originalImage; // Identity-only adapters still use readFile.
   await storage.run(() => h.request("POST", endpoint, {}));
   const manifestFile = path.join(h.dataDir, "outfits.json");
   const originalManifest = await readFile(manifestFile, "utf8");
