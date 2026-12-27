@@ -303,7 +303,13 @@ test('lazy jobs preserve reservations and corruption warnings and refresh reused
   const plugin = await h.makePlugin();
   const reservation = h.job(undefined, 'review');
   await h.writeJob(reservation);
+  h.reset();
   assert.equal((await h.request(`${API}/config`, { plugin })).body.availableCombinations, 0);
+  const paths = h.queries.map(query => query.values[0]);
+  const jobRead = paths.indexOf(`${CLOUD_ROOT}/outfit-jobs/${reservation.id}/job.json`);
+  const manifest = `${CLOUD_ROOT}/outfits.json`;
+  assert.equal(paths.filter(path => path === manifest).length, 1);
+  assert.ok(jobRead >= 0 && paths.indexOf(manifest) > jobRead, 'an approval can close the job after saving the look');
   reservation.outfits[0].status = 'rejected'; reservation.status = 'complete';
   await h.writeJob(reservation);
   assert.equal((await h.request(`${API}/config`, { plugin })).body.availableCombinations, 1);
