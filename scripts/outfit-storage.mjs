@@ -130,6 +130,12 @@ async function hasEntries(directory) {
 // Read-only: unknown fields survive subsequent spread-based writes, and neither
 // corruption nor a future schema is silently turned into an empty collection.
 export async function readManifest(dataDir) {
+  return (await readManifestWithStatus(dataDir)).value;
+}
+
+// Only a successful, validated read proves existence. A missing Blob can
+// produce ENOENT even when the manifest still has a database row.
+export async function readManifestWithStatus(dataDir) {
   const file = path.join(dataDir, "outfits.json");
   let value;
   try { value = JSON.parse(await readFile(file, "utf8")); }
@@ -138,12 +144,12 @@ export async function readManifest(dataDir) {
       let existing;
       try { existing = (await Promise.all(["outfit-images", "outfit-jobs"].map((name) => hasEntries(path.join(dataDir, name))))).some(Boolean); }
       catch { throw storageError(file, "Could not inspect the existing outfit data. Check local disk access."); }
-      if (!existing) return { version: 1, outfits: [] };
+      if (!existing) return { value: { version: 1, outfits: [] }, existed: false };
       throw storageError(file, "The collection manifest is missing but outfit photos or jobs still exist.");
     }
     throw storageError(file, error instanceof SyntaxError ? "The JSON could not be parsed." : "The collection could not be read. Check local disk access.");
   }
-  return validateManifest(value, file);
+  return { value: validateManifest(value, file), existed: true };
 }
 
 export function validateManifest(value, file = "outfits.json") {

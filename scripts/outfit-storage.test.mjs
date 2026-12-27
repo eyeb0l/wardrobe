@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { acceptedFilename, atomicJson, publishImage, readManifest, validateJob, validateManifest } from "./outfit-storage.mjs";
+import { acceptedFilename, atomicJson, publishImage, readManifest, readManifestWithStatus, validateJob, validateManifest } from "./outfit-storage.mjs";
 
 const id = "11111111-1111-4111-8111-111111111111";
 const date = "2026-09-15T01:00:00.000Z";
@@ -67,6 +67,15 @@ test("manifest validates consumed row types and IDs before callers can mutate", 
     const before = structuredClone(value);
     assert.deepEqual(validateManifest(value), before);
   }
+});
+
+test("manifest status distinguishes a new store from an existing empty collection", async (t) => {
+  const directory = await temporary(t);
+  const value = { version: 1, outfits: [] };
+  assert.deepEqual(await readManifestWithStatus(directory), { value, existed: false });
+  await writeFile(path.join(directory, "outfits.json"), JSON.stringify(value));
+  assert.deepEqual(await readManifestWithStatus(directory), { value, existed: true });
+  assert.deepEqual(await readManifest(directory), value);
 });
 
 test("missing manifest is empty only when the outfit store is new", async (t) => {
