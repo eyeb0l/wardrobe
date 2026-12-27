@@ -795,6 +795,25 @@ for (const [route, keepsMarks] of [["collection retry keeps", true], ["plain exp
   assert.equal(edits[2].images[0].name, keepsMarks ? "marked-photo.png" : "identity.png");
 });
 
+for (const [missing, label] of [["base", "photo"], ["file", "markup"]]) test(`collection retry stops before dispatch when the marked edit's ${label} is missing`, async (t) => {
+  const h = await harness(t);
+  const job = await h.settled((await h.create()).id);
+  const outfit = job.outfits[0];
+  h.setEdit(() => Response.json({ error: { code: "server_error" } }, { status: 500 }));
+  await h.action(job, outfit, "retry", { prompt: "Fix the collar.", markup: await outfitMarks(), baseImage: outfit.image });
+  assert.equal((await h.settled(job.id)).outfits[0].status, "failed");
+  const dir = path.join(h.dataDir, "outfit-jobs", job.id);
+  const saved = JSON.parse(await readFile(path.join(dir, "job.json"), "utf8"));
+  await rm(path.join(dir, saved.outfits[0].internal.markup[missing]));
+  const before = h.requests.length;
+  h.setEdit(undefined);
+  await h.request("POST", `${API}/jobs/${job.id}/retry`, {}, 202);
+  const retried = (await h.settled(job.id)).outfits[0];
+  assert.equal(retried.status, "failed");
+  assert.equal(retried.error, "The marked photo is no longer available. Mark it again or regenerate this photo.");
+  assert.equal(h.requests.length, before);
+});
+
 test("an uploaded photo can be marked, but uploading discards marks for the photo it replaces", async (t) => {
   const h = await harness(t);
   const job = await h.settled((await h.create()).id);
