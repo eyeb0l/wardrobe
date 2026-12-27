@@ -6,7 +6,7 @@ import path from "node:path";
 import os from "node:os";
 import { createCloudStore, CLOUD_ROOT } from "./cloud-store.mjs";
 import { withStorage, currentStorage, mkdir, readFile, writeFile, containedFiles } from "./storage-fs.mjs";
-import { publishCandidateImage } from "./outfit-storage.mjs";
+import { publishCandidateImage, publishImage } from "./outfit-storage.mjs";
 import { testBlob, testDatabase } from "./test-helpers/cloud-fixtures.mjs";
 
 async function harness(t) {
@@ -206,6 +206,85 @@ test("cloud directories, exact bytes, atomic publication and immutable links", a
   }));
   assert.equal((await store.stat(`${CLOUD_ROOT}/renamed/image.png`)).size, 7);
   assert.ok(h.reads.every(({ options }) => options.access === "private" && options.useCache === true));
+});
+
+async function png(background) {
+  const sharp = (await import("sharp")).default;
+  return sharp({ create: { width: 8, height: 8, channels: 4, background } }).png().toBuffer();
+}
+
+test("hosted PNG publication writes only the exclusive destination and preserves it on replay or conflict", async (t) => {
+  const h = await harness(t);
+  const file = `${CLOUD_ROOT}/new.png`, bytes = await png("red");
+  const queries = [], query = h.database.query;
+  h.database.query = async (sql, values) => {
+    const operation = sql.includes("wardrobe_fs_mutate") ? values[1] : "read";
+    queries.push({ operation, values });
+    return query(sql, values);
+  };
+  await assert.rejects(withStorage(h.store, () => publishImage(file, bytes)), { code: "ESTALE" });
+  assert.equal(h.blobs.size, 0);
+  await h.store.withLease(() => withStorage(h.store, async () => {
+    queries.length = 0;
+    await publishImage(file, bytes);
+    assert.deepEqual(queries.map(q => q.operation), ["assert", "write"]);
+    const write = JSON.parse(queries[1].values[2]);
+    assert.equal(write.path, file);
+    assert.equal(write.exclusive, true);
+    assert.equal(h.blobs.size, 1);
+    assert.deepEqual(h.blobs.get(write.blob), bytes);
+    const identity = await h.store.imageIdentity(file);
+    queries.length = 0;
+    await publishImage(file, bytes);
+    assert.deepEqual(queries.map(q => q.operation), ["assert", "write", "read", "read", "assert"]);
+    await assert.rejects(publishImage(file, await png("blue")), { status: 409 });
+    assert.equal(await h.store.imageIdentity(file), identity);
+    assert.deepEqual(await h.store.readFile(file), bytes);
+    assert.equal(h.blobs.size, 3, "unpublished uploads remain for normal collection");
+    await assert.rejects(publishImage(`${CLOUD_ROOT}/missing/new.png`, bytes), { code: "ENOENT" });
+    await assert.rejects(publishImage(`${file}/new.png`, bytes), { code: "ENOTDIR" });
+    await h.store.mkdir(`${CLOUD_ROOT}/dir.png`);
+    await assert.rejects(publishImage(`${CLOUD_ROOT}/dir.png`, bytes), { status: 409 });
+    assert.deepEqual((await h.store.readdir(CLOUD_ROOT)).sort(), ["dir.png", "new.png"]);
+    queries.length = 0;
+    await publishImage(`${CLOUD_ROOT}/text.png`, Buffer.from("text fixture"));
+    assert.deepEqual(queries.map(q => q.operation), ["write", "link", "rm"]);
+    queries.length = 0;
+    await withStorage({ ...h.store, createImageExclusive: undefined }, () => publishImage(file, bytes));
+    assert.deepEqual(queries.map(q => q.operation), ["assert", "write", "link", "read", "read", "rm"]);
+  }));
+});
+
+test("hosted PNG publication distinguishes upload failures from destination collisions and fences slow reads", async (t) => {
+  const h = await harness(t);
+  const file = `${CLOUD_ROOT}/saved.png`, bytes = await png("red");
+  const expire = () => h.pg.query("UPDATE wardrobe_storage_lease SET expires_at = '-infinity' WHERE id = 1");
+  const publish = (name = file) => withStorage(h.store, () => publishImage(name, bytes));
+  const { put, get } = h.blob;
+  await h.store.withLease(async () => {
+    await publish();
+    const collision = Object.assign(new Error("upload collision"), { code: "EEXIST" });
+    h.blob.put = async () => { throw collision; };
+    await assert.rejects(publish(), failure => failure === collision);
+    assert.equal(h.reads.length, 0);
+    h.blob.put = put;
+    h.blob.get = async () => { throw new Error("unavailable image"); };
+    await assert.rejects(publish(), /unavailable image/);
+  });
+  h.blob.get = async (...args) => { const result = await get(...args); await expire(); return result; };
+  await assert.rejects(h.store.withLease(async () => {
+    await assert.rejects(publish(), { code: "ESTALE" });
+  }), { code: "ESTALE" });
+  h.blob.put = async (...args) => { const result = await put(...args); await expire(); return result; };
+  const stale = `${CLOUD_ROOT}/stale.png`;
+  await assert.rejects(h.store.withLease(() => publish(stale)), { code: "ESTALE" });
+  h.blob.put = async (...args) => {
+    const result = await put(...args);
+    await h.store.withoutLease(async () => {}, async () => {});
+    return result;
+  };
+  await h.store.withLease(() => assert.rejects(publish(stale), { code: "ESTALE" }));
+  await assert.rejects(h.store.stat(stale), { code: "ENOENT" });
 });
 
 test("accepted candidates share immutable originals and display variants with no upload", async (t) => {
