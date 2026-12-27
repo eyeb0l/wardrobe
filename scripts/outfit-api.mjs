@@ -305,6 +305,8 @@ export function wardrobeOutfitApi(options = {}) {
       return match ? { record, filename: match[1] } : null;
     }).filter(Boolean);
     const files = await containedFiles(importedDir, candidates.map(({ filename }) => filename));
+    const readCutout = options.serverless && !options.readOnly && verifyImages && !verifyImageIds && files.size > 1
+      ? currentStorage()?.cutoutReader?.(files.values()) ?? readFile : readFile;
     const found = new Map();
     for (const { record, filename } of candidates) {
       if (found.has(record.id)) continue;
@@ -315,7 +317,7 @@ export function wardrobeOutfitApi(options = {}) {
         // metadata for all garments so pair-reservation checks remain complete.
         // Per-outfit actions need not download unrelated wardrobe images.
         if (verifyImages && (!verifyImageIds || verifyImageIds.has(record.id))) {
-          const bytes = await readFile(file);
+          const bytes = await readCutout(file);
           if (expectedImageHashes?.has(record.id) && imageHash(bytes) !== expectedImageHashes.get(record.id)) continue;
           const meta = await sharp(bytes, { limitInputPixels: 64e6 }).metadata();
           if (!meta.width || !meta.height) continue;

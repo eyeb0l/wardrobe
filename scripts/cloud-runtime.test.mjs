@@ -14,11 +14,11 @@ import { decide } from "./decisions.mjs";
 import { decisionsResponse } from "./test-helpers/decisions-response.mjs";
 import { testBlob, testDatabase } from "./test-helpers/cloud-fixtures.mjs";
 
-async function harness(t) {
+async function harness(t, onQuery) {
   // All persistence is an embedded test database and private in-memory blobs.
   // Any accidental live provider/network call must fail immediately.
   t.mock.method(globalThis, "fetch", async () => assert.fail("Cloud runtime tests must never make network or paid API calls"));
-  const { pg, database } = testDatabase(t);
+  const { pg, database } = testDatabase(t, onQuery);
   const { blob, blobs, reads: blobReads } = testBlob((options) => {
     assert.equal(options.access, "private");
     assert.equal(options.useCache, true);
@@ -856,4 +856,84 @@ test("outbox recovery runs only for exact job list paths and 404 suffix paths ne
   assert.equal((await call("/api/outfits/jobs")).status, 200);
   await Promise.all(scheduled);
   assert.equal(recoveries, 2);
+});
+
+test("hosted outfit creation verifies cutouts in bounded batches under one writer lease", async (t) => {
+  const { createHandler } = await import("../server/handler.mjs");
+  const key = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = "test-key";
+  t.after(() => { if (key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = key; });
+  const dir = `${CLOUD_ROOT}/imported`, batches = [];
+  let queries = 0, releases = 0, failBatch = false, dispatched = 0;
+  const h = await harness(t, (sql, [arg]) => {
+    if (sql.includes("SET token = NULL")) releases++;
+    if (!sql.includes("FROM wardrobe_files") || ![arg].flat().some(file => typeof file === "string" && file.startsWith(`${dir}/`))) return;
+    queries++;
+    if (Array.isArray(arg) && sql.includes("blob_url")) {
+      batches.push(arg.length);
+      if (failBatch) throw new Error("Batch unavailable");
+    }
+  });
+  const png = await sharp({ create: { width: 8, height: 8, channels: 4, background: "#333" } }).png().toBuffer();
+  const records = Array.from({ length: 130 }, (_, index) => ({
+    id: `piece-${index}`, part: index ? "upperbody" : "lowerbody", image: `/api/import/library/${index}.png`,
+  }));
+  const library = (items) => writeFile(`${CLOUD_ROOT}/library.json`, JSON.stringify(items));
+  await h.write(async () => {
+    await mkdir(dir);
+    await writeFile(`${CLOUD_ROOT}/model-reference.png`, png);
+    for (const index of records.keys()) await writeFile(`${dir}/${index}.png`, png);
+    await library(records);
+  });
+  const handler = createHandler({ store: h.store, enabled: () => true, dispatch: async () => { dispatched++; } });
+  const post = async (status, expectedQueries, expectedBatches) => {
+    queries = releases = batches.length = h.blobReads.length = 0;
+    const before = dispatched;
+    const req = Object.assign(Readable.from([Buffer.from(JSON.stringify({ count: 1, requiredGarmentId: "piece-0" }))]),
+      { method: "POST", url: "/api/outfits/jobs", headers: { host: "localhost", "content-type": "application/json" } });
+    const res = { once() {}, off() {}, setHeader() {}, end(value) { this.writableEnded = true; this.body = value; } };
+    await handler(req, res);
+    assert.equal(res.statusCode, status, res.body);
+    assert.equal(releases, 1, "the writer only releases at the end of the request");
+    assert.equal(dispatched - before, status === 202 ? 1 : 0);
+    assert.doesNotMatch(res.body, /private\.test/);
+    assert.equal(queries, expectedQueries, "cutout SQL attempts including containment");
+    assert.deepEqual(batches, expectedBatches);
+  };
+  await post(202, 3, [128, 2]);
+  assert.equal(h.blobReads.length, 131);
+  failBatch = true;
+  await post(202, 132, [128]); // One failed batch, then all 130 isolated reads.
+  failBatch = false;
+
+  await h.write(() => writeFile(`${dir}/0.png`, "corrupt"));
+  await post(409, 3, [128, 2]);
+  assert.equal(h.blobReads.length, 1, "the replacement must be decoded even on a warm request");
+  await h.write(async () => {
+    await writeFile(`${dir}/inline.png`, "{}");
+    await writeFile(`${dir}/skipped.png`, png);
+    await library([{ ...records[0], image: "/api/import/library/missing.png" }, records[0],
+      { ...records[0], image: "/api/import/library/inline.png" }, { ...records[0], image: records[2].image },
+      { ...records[0], image: "/api/import/library/skipped.png" }, records[1]]);
+  });
+  await post(202, 3, [5]); // Missing, corrupt and inline candidates precede the first valid duplicate.
+  assert.equal(h.blobReads.length, 0, "duplicates after the valid cutout are skipped");
+  await h.write(() => library([records[1]]));
+  await post(409, 2, []);
+
+  await h.write(async () => {
+    await writeFile(`${dir}/0.png`, png);
+    await library(records.slice(0, 2));
+  });
+  await post(202, 2, [2]);
+  const jobs = await h.store.readdir(`${CLOUD_ROOT}/outfit-jobs`);
+  const contained = h.store.containedFiles;
+  h.store.containedFiles = async (...args) => {
+    const files = await contained(...args);
+    if (args[0] === dir) await h.pg.query("UPDATE wardrobe_storage_lease SET expires_at = '-infinity'");
+    return files;
+  };
+  await post(503, 2, [2]);
+  assert.deepEqual(await h.store.readdir(`${CLOUD_ROOT}/outfit-jobs`), jobs, "the expired owner cannot publish");
+  assert.equal(globalThis.fetch.mock.callCount(), 0);
 });

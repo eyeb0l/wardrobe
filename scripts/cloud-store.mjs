@@ -363,6 +363,34 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
         return { identity, hash, tile };
       });
     },
+    // One sequential inventory pass under the same writer lease. Keep only the
+    // current batch of private URLs and download bytes only for verified items.
+    cutoutReader(files) {
+      const token = owned().token;
+      // Limit each lookup to 256 KiB of paths and 512 KiB of URL data.
+      // Oversized entries and inline files still use the ordinary read path.
+      const paths = [...new Set(Array.from(files, canonical))].filter(file => Buffer.byteLength(file) <= 2048);
+      const positions = new Map(paths.map((file, index) => [file, index]));
+      const sources = new Map();
+      let next = 0;
+      return async (file) => {
+        if (owned().token !== token) throw error("ESTALE", file);
+        const index = positions.get(file);
+        if (index !== undefined && index >= next) {
+          const batch = paths.slice(index, index + 128);
+          next = index + batch.length;
+          sources.clear();
+          if (batch.length > 1) {
+            try {
+              const rows = await db.query(`SELECT path, blob_url FROM wardrobe_files
+                WHERE path = ANY($1::text[]) AND kind = 'file' AND octet_length(blob_url) <= 4096`, [batch]);
+              for (const row of rows) sources.set(row.path, row.blob_url);
+            } catch { next = paths.length; } // Stop batching and isolate failures per file.
+          }
+        }
+        return sources.has(file) ? readBlob(sources.get(file), file) : store.readFile(file);
+      };
+    },
     async originalImage(file, condition) {
       const source = await imageRow(file);
       const hash = blobDigest(source.blob_url);
