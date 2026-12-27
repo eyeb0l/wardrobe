@@ -23,7 +23,7 @@ const assessment = (overrides = {}) => ({
   watchOuts: ["Check the shoulder fit in person."], pairings: [{ itemIds: ["bottom-1"], reason: "The lighter trousers balance the darker top." }], ...overrides,
 });
 
-async function harness(t, { env = {}, timeoutMs, response, imageResponse, beforePaidCall, decisionResponse, contextResponse, overlapTimeoutMs, verdictTimeoutMs, fetchWebsiteResource } = {}) {
+async function harness(t, { env = {}, timeoutMs, response, imageResponse, beforePaidCall, outsideLease, decisionResponse, contextResponse, overlapTimeoutMs, verdictTimeoutMs, fetchWebsiteResource } = {}) {
   for (const name of [
     "WARDROBE_DECISIONS_ENABLED",
     "WARDROBE_DECISIONS_SHOPPING_OVERLAP_ENABLED",
@@ -99,7 +99,7 @@ async function harness(t, { env = {}, timeoutMs, response, imageResponse, before
     if (providerResponse) return providerResponse(request, options);
     return Response.json({ output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(assessment()) }] }] });
   };
-  const makePlugin = () => wardrobeShoppingApi({ env: settings, fetch: fetchMock, timeoutMs, beforePaidCall, overlapTimeoutMs, verdictTimeoutMs, fetchWebsiteResource });
+  const makePlugin = () => wardrobeShoppingApi({ env: settings, fetch: fetchMock, timeoutMs, beforePaidCall, outsideLease, overlapTimeoutMs, verdictTimeoutMs, fetchWebsiteResource });
   let plugin = makePlugin();
   await plugin.configResolved({ root });
   const middleware = (instance, preview = false) => {
@@ -131,7 +131,7 @@ async function harness(t, { env = {}, timeoutMs, response, imageResponse, before
     t.after(() => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }));
     return { origin: `http://127.0.0.1:${server.address().port}`, entered: entered.promise, closed: closed.promise, settled: settled.promise };
   }
-  return { root, dataDir, identity, numberedIdentity, items, candidate, settings, requests, imageRequests, contextRequests, decisionRequests, imageReads, request, body,
+  return { root, dataDir, storage, identity, numberedIdentity, items, candidate, settings, requests, imageRequests, contextRequests, decisionRequests, imageReads, request, body,
     serve,
     analyze: (overrides, expected = 200, headers) => request("POST", `${API}/analyze`, body(overrides), expected, headers),
     setResponse(value) { providerResponse = value; }, close() { plugin.closeBundle(); },
@@ -664,6 +664,89 @@ const decisionAnswers = (request, values = {}) => Response.json({ model: request
     probabilities: question.choices.map(({ value }) => ({ value, probability: value === choice ? probability : (1 - probability) / (question.choices.length - 1) })) };
 }) });
 
+test("hosted Shopping checks the library then one ordered identity batch at every snapshot boundary", async t => {
+  const events = [], batches = [], singles = [];
+  const h = await harness(t, { env: overlapEnv, response: shortlisted(["top-1"]),
+    beforePaidCall: kind => events.push(kind),
+    outsideLease: async (run, validate) => {
+      const result = await run();
+      events.push("resume");
+      await validate();
+      return result;
+    },
+  });
+  h.items[1].image = h.items[0].image;
+  await writeFile(path.join(h.dataDir, "library.json"), JSON.stringify(h.items));
+  const read = h.storage.readFile;
+  h.storage.readFile = (file, ...args) => {
+    if (path.basename(file) === "library.json") events.push("library");
+    return read(file, ...args);
+  };
+  h.storage.imageIdentity = file => { singles.push(file); return file; };
+  h.storage.imageIdentities = files => { events.push("batch"); batches.push(files); return files; };
+  const result = await h.analyze({ notes: "" });
+  assert.equal(result.visualOverlap.state, "checked");
+  assert.equal(result.shoppingDecision.state, "decided");
+  const check = ["library", "batch"];
+  const decision = [...check, "text", "resume", ...check];
+  assert.deepEqual(events, ["library", ...check, "text", ...check, ...decision, ...check, ...decision, ...check, "text", ...check]);
+  const expected = [...h.items.map(item => path.basename(item.image)), "identity.png"];
+  for (const batch of batches) assert.deepEqual(batch.map(file => path.basename(file)), expected);
+  assert.equal(singles.length, expected.length, "single identities only during preparation");
+  assert.equal(h.imageReads.length, expected.length + 2, "only preparation and the two shortlisted image reads");
+});
+
+test("hosted Shopping preserves missing, non-image and replacement errors in snapshot order", async t => {
+  const h = await harness(t, { env: overlapEnv });
+  h.storage.imageIdentity = file => file;
+  const wardrobeItems = h.items.slice(0, 2);
+  const cases = [
+    ["replaced", null, 409], [undefined, null, 409], [null, undefined, 404],
+    ["unchanged", null, 404], ["unchanged", undefined, 409], ["unchanged", "replaced", 409],
+  ];
+  for (const [first, reference, status] of cases) {
+    h.storage.imageIdentities = ([a, b]) => [first === "unchanged" ? a : first, b, reference];
+    const result = await h.analyze({ notes: "", wardrobeItems }, status);
+    if (status === 404) assert.equal(result.error, "Image not found");
+    else assert.match(result.error, /changed during this check/);
+  }
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.imageReads.length, cases.length * (wardrobeItems.length + 1), "batch misses never fall back to bytes");
+});
+
+test("a second garment prepared from a different version of the same path still invalidates Shopping", async t => {
+  const h = await harness(t, { env: overlapEnv });
+  const wardrobeItems = h.items.slice(0, 2);
+  wardrobeItems[1].image = wardrobeItems[0].image;
+  await writeFile(path.join(h.dataDir, "library.json"), JSON.stringify(wardrobeItems));
+  let seen = 0;
+  h.storage.imageIdentity = file => file.endsWith("top-1.png") && ++seen === 2 ? "other-version" : file;
+  h.storage.imageIdentities = files => files;
+  const result = await h.analyze({ notes: "", wardrobeItems }, 409);
+  assert.match(result.error, /changed during this check/);
+  assert.equal(h.requests.length, 0);
+});
+
+test("disconnect during a hosted Shopping snapshot prevents reservation and dispatch", { timeout: 30_000 }, async t => {
+  let reservations = 0;
+  const h = await harness(t, { env: overlapEnv, beforePaidCall: () => { reservations++; } });
+  const started = Promise.withResolvers(), held = Promise.withResolvers();
+  h.storage.imageIdentity = file => file;
+  h.storage.imageIdentities = async files => { started.resolve(); await held.promise; return files; };
+  const { origin, closed, settled } = await h.serve();
+  const controller = new AbortController();
+  const response = fetch(`${origin}${API}/analyze`, { method: "POST", headers: { "Content-Type": "application/json", Origin: origin },
+    body: JSON.stringify(h.body({ notes: "" })), signal: controller.signal });
+  await started.promise;
+  controller.abort();
+  await assert.rejects(response, { name: "AbortError" });
+  await closed;
+  held.resolve();
+  await settled;
+  assert.equal(reservations, 0);
+  assert.equal(h.requests.length, 0);
+});
+
 test("Shopping compares dimensions, obtains the verdict, then explains the fixed judgments with all owned context", async t => {
   let reservations = 0;
   const stages = [];
@@ -800,6 +883,7 @@ test("an empty shortlist still gets a whole-wardrobe Decisions verdict; disabled
   assert.equal(empty.decisionRequests[0].request.questions[0].name, "shopping_evidence");
   assert.match(result.assessment.overlap, /does not establish that there is no overlap/);
   const disabled = await harness(t, { env: { ...overlapEnv, WARDROBE_DECISIONS_SHOPPING_OVERLAP_ENABLED: "0" } });
+  disabled.storage.imageIdentities = () => assert.fail("disabled Shopping never validates overlap snapshots");
   assert.deepEqual((await disabled.analyze()).assessment, assessment());
   assert.equal(disabled.decisionRequests.length, 0);
   assert.equal(disabled.requests.length, 1);
