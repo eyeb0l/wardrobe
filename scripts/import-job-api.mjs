@@ -525,7 +525,7 @@ export function wardrobeImportApi(options = {}) {
       await atomicJson(importedFile, records.map((item) => item.id === id ? record : item));
       return publicLibraryItem(record);
     }
-    await mkdir(libraryAssetDir, { recursive: true });
+    if (!options.serverless || options.readOnly || !currentStorage()) await mkdir(libraryAssetDir, { recursive: true });
     const garmentName = `${id}-garment.png`;
     const garmentSource = stageAssetFile(job.stages.garment, "garment");
     await copyFile(path.join(jobsDir, job.id, garmentSource), path.join(libraryAssetDir, garmentName));
