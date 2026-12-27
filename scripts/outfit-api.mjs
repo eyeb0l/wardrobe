@@ -1283,9 +1283,11 @@ Inventory: ${JSON.stringify(values.map(({ file, ...item }, index) => ({ ...item,
       if (url.pathname === API && req.method === "GET") {
         const current = await manifest();
         const imageFile = (address) => { const name = acceptedFilename(address); return name ? path.join(imageDir, name) : null; };
-        const outfits = await withImageVersions(current.outfits.filter((item) => item.status === "accepted").map(savedOutfit), ["image"], imageFile);
+        const accepted = current.outfits.filter((item) => item.status === "accepted").map(savedOutfit);
         const removed = current.outfits.filter(item => item.status === "removed").map(savedOutfit).sort((a, b) => (b.removedAt || "").localeCompare(a.removedAt || ""));
-        const removedOutfits = await withImageVersions(removed, ["image"], imageFile);
+        const versioned = await withImageVersions([...accepted, ...removed], ["image"], imageFile);
+        const outfits = versioned.slice(0, accepted.length);
+        const removedOutfits = versioned.slice(accepted.length);
         return sendListJson(req, res, { version: 1, outfits, removedOutfits, plans: current.outfitPlans || [], plansRevision: current.outfitPlansRevision || "initial", garmentWears: current.garmentWears || [] });
       }
       const wornLook = url.pathname.match(/^\/api\/outfits\/garment-wears\/([a-fA-F0-9-]{36})\/look$/);
