@@ -85,6 +85,45 @@ test('cloud import dry run is read-only, real saves preserve records and reruns 
   assert.equal(JSON.parse(await h.store.readFile(CLOUD_ROOT+'/library.json','utf8')).length,2);
 });
 
+test('cloud import checks each model reference once per leased save and each garment in order', async t => {
+  const primary = CLOUD_ROOT + '/model-reference.png', second = CLOUD_ROOT + '/model-reference-2.png';
+  const checks = [];
+  const h = await setup(t, (sql, [file]) => {
+    if (sql.includes('FROM wardrobe_files') && typeof file === 'string' && file.startsWith(CLOUD_ROOT + '/model-reference')) checks.push(file);
+  });
+  const items = [];
+  for (let i = 0; i < 10; i++) {
+    const slug = 'piece-' + i, file = slug + '.png';
+    await sharp(h.cutout).resize(80 + i).png().toFile(path.join(h.options.items, file));
+    items.push({ ...h.item, slug, file });
+  }
+  const stage = () => fs.writeFile(h.manifest, JSON.stringify({ items }));
+  await stage();
+  await importReviewedClothes({ ...h.options, dryRun: true });
+  assert.deepEqual(checks.splice(0), Array(10).fill(primary));
+  const saved = await importReviewedClothes(h.options);
+  assert.equal(saved.imported, 10);
+  assert.deepEqual(checks.splice(0), [primary]);
+
+  for (const i of [2, 4]) items[i].modelReferenceId = 'model-reference-2';
+  await stage();
+  await assert.rejects(importReviewedClothes(h.options), { code: 'ENOENT', path: second });
+  assert.deepEqual(checks.splice(0), [primary, second]);
+  await h.store.withLease(() => h.store.writeFile(second, h.opaque));
+  await importReviewedClothes(h.options);
+  assert.deepEqual(checks.splice(0), [primary, second]);
+
+  const library = CLOUD_ROOT + '/library.json';
+  const records = JSON.parse(await h.store.readFile(library, 'utf8'));
+  records.find(record => record.id === saved.items[1].id).hidden = true;
+  await h.store.withLease(() => h.store.writeFile(library, JSON.stringify(records)));
+  items[2].modelReferenceId = 'model-reference-3';
+  await stage();
+  await assert.rejects(importReviewedClothes(h.options), { status: 409, message: /piece-1:/ });
+  assert.deepEqual(checks, [primary]);
+  assert.deepEqual(JSON.parse(await h.store.readFile(library, 'utf8')), records);
+});
+
 test('skill re-imports refresh images but keep wardrobe edits, category and position',async t=>{
   const h=await setup(t);const first=await importReviewedClothes(h.options);const id=first.items[0].id;
   const edited={name:'My red top',part:'wholebody_up',color:'#aa0000',secondaryColor:'#000000',tags:['mine'],_editVersion:'edit-1',sortOrder:3};
