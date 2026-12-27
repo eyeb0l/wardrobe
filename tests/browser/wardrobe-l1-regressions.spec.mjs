@@ -379,7 +379,7 @@ test('04-04 & 04-46: import delete hover shows accent-soft and import fields use
   const deleteButton = dialog.locator('.import-card__delete');
   await expect(deleteButton).toBeVisible();
   await deleteButton.hover();
-  expect(await deleteButton.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgb(244, 233, 229)');
+  await expect(deleteButton).toHaveCSS('background-color', 'rgb(244, 233, 229)');
 
   // 04-46: compare URL, Name, Category, Details and Notes font sizes at 580px, 640px and 701px.
   const readSizes = () => dialog.evaluate((root) => {
