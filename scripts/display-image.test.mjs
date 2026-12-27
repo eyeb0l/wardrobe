@@ -47,16 +47,18 @@ test('stored derivatives survive fresh instances and original replacement invali
   const h = await fixture(t, () => queries++); const originalUrl=h.puts[0];
   queries = 0;
   const first=await h.store.displayImage(h.file,320);
-  assert.equal(queries, 3, 'a cold request reads the source and variant, then publishes without a second lookup');
+  assert.equal(queries, 3, 'a cold request rechecks the joined miss, then publishes without reading the insert back');
   const before=h.gets.filter(url=>url===originalUrl).length;
   queries = 0;
   const next=await h.other().displayImage(h.file,320);
-  assert.equal(queries, 2, 'a cache hit only reads the source and variant');
+  assert.equal(queries, 1, 'a hit reads the fresh source and its exact variant together');
   assert.deepEqual(next,first); assert.equal(h.puts.length,2);
   assert.equal(h.gets.filter(url=>url===originalUrl).length,before,'warm requests must not fetch the full PNG');
   assert.deepEqual(await h.store.readFile(h.file),h.original);
   const readCount=h.gets.length;
+  queries = 0;
   assert.deepEqual(await h.other().displayImage(h.file,320,`W/${first.etag}`),{etag:first.etag,version:first.version,notModified:true});
+  assert.equal(queries, 1, 'a 304 only needs the original');
   assert.equal(h.gets.length,readCount,'304 must not fetch either image');
   const replacement=await sharp({create:{width:800,height:960,channels:4,background:'blue'}}).png().toBuffer();
   await h.store.withLease(()=>h.store.writeFile(h.file,replacement));
@@ -64,7 +66,39 @@ test('stored derivatives survive fresh instances and original replacement invali
   assert.notEqual(changed.etag,first.etag); assert.notDeepEqual(changed.bytes,first.bytes);
   assert.deepEqual(await h.store.readFile(h.file),replacement);
   await h.store.withLease(()=>h.store.rm(h.file));
+  await assert.rejects(h.store.displayImage(h.file,320),{code:'ENOENT'});
   await assert.rejects(h.store.displayImage(h.file,320,changed.etag),{code:'ENOENT'});
+});
+
+test('a delayed cache miss sees a completed publication before encoding again', async t => {
+  const h = await fixture(t);
+  const query = h.database.query;
+  let delayed = false, winner;
+  h.database.query = async (sql, values) => {
+    const rows = await query(sql, values);
+    if (!delayed && values[0] === h.file) {
+      delayed = true;
+      winner = await h.other().displayImage(h.file, 320);
+    }
+    return rows;
+  };
+  assert.deepEqual(await h.store.displayImage(h.file, 320), winner);
+  assert.equal(h.puts.length, 2, 'only the original and one WebP are uploaded');
+  assert.deepEqual(h.gets, h.puts, 'the late reader uses the published image');
+});
+
+test('a missing display table does not mask missing images or prevent revalidation', async t => {
+  const h = await fixture(t);
+  const { etag } = await h.store.displayImage(h.file, 320);
+  const query = h.database.query;
+  h.database.query = async (sql, values) => {
+    if (sql.includes('wardrobe_image_variants')) throw Object.assign(new Error('missing table'), { code: '42P01' });
+    return query(sql, values);
+  };
+  assert.equal((await h.store.displayImage(h.file, 320, etag)).notModified, true);
+  await assert.rejects(h.store.displayImage(h.file, 320), { code: '42P01' });
+  await assert.rejects(h.store.displayImage(CLOUD_ROOT, 320), { status: 404 });
+  await assert.rejects(h.store.displayImage(h.file + '.missing', 320), { code: 'ENOENT' });
 });
 
 test('new derivatives are served from encoded bytes and concurrent requests share one publication', async t => {
@@ -134,8 +168,22 @@ test('warmup reads each original once and HTTP delivery revalidates privately', 
   assert.equal(h.puts.length,1+DISPLAY_WIDTHS.length);
   const request = (condition) => deliver(h.store, h.file, '', condition);
   const first=await request(); assert.equal(first.headers['Content-Type'],'image/webp'); assert.equal(first.headers['Cache-Control'],'private, no-cache');
+  assert.deepEqual(first.bytes, h.objects.get(h.puts[1]), 'the selected width matches the first warmed WebP');
   assert.equal(h.gets.length, 1, 'warmup seeds the bounded derivative cache without reading back uploads');
   const second=await request(first.headers.ETag);assert.equal(second.status,304);assert.equal(second.bytes,undefined);
+  // Simulate a mismatch between the database and application key derivation.
+  const query = h.database.query;
+  let mismatched = false;
+  h.database.query = async (sql, values) => {
+    const rows = await query(sql, values);
+    if (rows[0]?.variant_url) {
+      mismatched = true;
+      return [{ ...rows[0], cache_key: 'wrong-key', variant_url: h.puts[2] }];
+    }
+    return rows;
+  };
+  assert.deepEqual((await request()).bytes, first.bytes, 'a mismatched candidate cannot serve a different width');
+  assert.equal(mismatched, true);
 });
 
 test('local variants reuse the content hash until the file is replaced in place or by rename', async t=>{

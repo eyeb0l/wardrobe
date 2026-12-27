@@ -3,7 +3,8 @@ import sharp from 'sharp';
 import { readFile, stat, currentStorage } from './storage-fs.mjs';
 import { DISPLAY_WIDTHS, DISPLAY_RECIPE, requestedDisplayWidth } from '../shared/image-variants.mjs';
 
-export const displayKey = (identity, width) => createHash('sha256').update(`${DISPLAY_RECIPE}:${width}:${identity}`).digest('hex');
+export const displayKeyPrefix = (width) => `${DISPLAY_RECIPE}:${width}:`;
+export const displayKey = (identity, width) => createHash('sha256').update(displayKeyPrefix(width) + identity).digest('hex');
 export const displayETag = (key) => `"display-${key}"`;
 export const matchesETag = (header, tag) => typeof header === 'string' && header.split(',').some(value => value.trim().replace(/^W\//, '') === tag || value.trim() === '*');
 

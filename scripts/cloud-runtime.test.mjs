@@ -1022,7 +1022,7 @@ test("hosted import assets use one fresh source lookup and check missing paths b
   assert.deepEqual((await get(name, first.headers.ETag)).body, replacement);
   await h.write(() => h.store.rm(file));
   for (const url of [name, webp, invalid]) assert.equal((await get(url, display.headers.ETag)).status, 404);
-  assert.deepEqual(counts, [1, 2, 1, 1], "original, warm WebP, original 304, WebP 304");
+  assert.deepEqual(counts, [1, 1, 1, 1], "original, warm WebP, original 304, WebP 304");
 });
 
 test("hosted library shortcut returns 404 for missing originals and variants, 400 for malformed options and 503 for store failures", async (t) => {
