@@ -248,7 +248,7 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
   };
   // Mutable path lookups remain fresh. Metadata readers select only the fields
   // they need so a stat or directory listing never downloads JSON file bodies.
-  const rowFor = async (file, columns = "*") => {
+  const rowFor = async (file, columns) => {
     const target = canonical(file);
     const rows = await db.query(`SELECT ${columns} FROM wardrobe_files WHERE path = $1`, [target]);
     if (!rows[0]) throw error("ENOENT", target);
@@ -604,7 +604,7 @@ export function createCloudStore({ database, databaseUrl = process.env.DATABASE_
       return result;
     },
     async readFile(file, options) {
-      const row = await rowFor(file);
+      const row = await rowFor(file, "kind, text_content, blob_url");
       if (row.kind !== "file") throw error("EISDIR", file);
       let bytes;
       if (row.text_content !== null) bytes = Buffer.from(row.text_content, "utf8");
