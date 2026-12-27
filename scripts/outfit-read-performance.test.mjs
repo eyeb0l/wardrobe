@@ -385,7 +385,7 @@ test('job routes and pending-task discovery retain the collection corruption gua
   await assert.rejects(withStorage(h.store, () => plugin.pendingTasks()), { status: 503 });
 });
 
-test('hosted writers and worker steps read only indexed open jobs, independent of completed history', async t => {
+async function writerHarness(t) {
   const h = await harness(t);
   const scheduled = [];
   const env = { WARDROBE_DATA_DIR: CLOUD_ROOT, WARDROBE_MODEL_REFERENCE: `${CLOUD_ROOT}/model-reference.png`, OPENAI_API_KEY: 'test-key' };
@@ -404,6 +404,37 @@ test('hosted writers and worker steps read only indexed open jobs, independent o
     await route(req, res, () => assert.fail('unhandled route'));
     return result;
   }));
+  return { h, scheduled, writable, call };
+}
+
+test('job creation checks the selected reference once and validates cutouts before scheduling', async t => {
+  const { h, scheduled, writable, call } = await writerHarness(t);
+  const plugin = await writable();
+  const write = (name, bytes) => h.store.withLease(() => h.store.writeFile(`${CLOUD_ROOT}/${name}.png`, bytes));
+  const post = (requiredGarmentId) => {
+    h.reset();
+    return call(plugin, 'POST', `${API}/jobs`, { count: 1, modelReferenceId: 'model-reference-2', requiredGarmentId });
+  };
+  const referenceQueries = () => h.queries.filter(query => queriesMention([query], ['/model-reference'])).length;
+  assert.equal((await post()).status, 400);
+  await write('model-reference-2', Buffer.from('corrupt'));
+  assert.equal((await post()).status, 503);
+  const validationQueries = referenceQueries(); // Stops immediately after reading the selected reference.
+  await write('model-reference-2', h.png);
+  assert.equal((await post('constructor')).status, 409);
+  assert.match((await post('bottom-1')).body.error, /Only 0 .* with this piece/);
+  await write('imported/bottom-2', Buffer.from('corrupt'));
+  assert.match((await post()).body.error, /Only 0 distinct/);
+  assert.deepEqual(scheduled, []);
+  await write('imported/bottom-2', h.png);
+  const created = await post('bottom-2');
+  assert.equal(created.status, 202);
+  assert.deepEqual(scheduled.map(task => task.jobId), [created.body.id]);
+  assert.equal(referenceQueries(), validationQueries, 'counting combinations needs no further reference lookups');
+});
+
+test('hosted writers and worker steps read only indexed open jobs, independent of completed history', async t => {
+  const { h, scheduled, writable, call } = await writerHarness(t);
   const index = async () => JSON.parse(await h.store.readFile(`${CLOUD_ROOT}/outfit-jobs/.open-jobs.json`, 'utf8'));
   const open = h.job(undefined, 'review');
   await h.writeJob(open);
