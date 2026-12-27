@@ -35,6 +35,14 @@ async function harness(t, onQuery) {
   };
 }
 
+function useTestProvider(t) {
+  for (const [name, value] of [["OPENAI_API_KEY", "test-key"], ["OPENAI_API_BASE_URL", "https://wardrobe-test.invalid"]]) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
+  }
+}
+
 function fakeRuntime(h, behavior = {}) {
   const calls = { factory: [], reserve: 0, run: [], fail: [], close: 0 };
   return {
@@ -245,6 +253,93 @@ test("real plugin pending tasks reconstruct missing outbox entries with the orig
     await assert.rejects(h.task(payload), { code: "EEXIST" }, "recovery cannot create a second outbox record for the same paid attempt");
   }
   assert.equal(h.blobs.size, 0);
+});
+
+test("hosted import starts reuse the validated read and retain provider revision checks", async t => {
+  const h = await harness(t);
+  const jobId = randomUUID(), dir = `${CLOUD_ROOT}/jobs/${jobId}`, file = `${dir}/job.json`;
+  const png = await sharp({ create: { width: 64, height: 80, channels: 3, background: "#777777" } }).png().toBuffer();
+  await h.write(async () => {
+    await mkdir(dir, { recursive: true });
+    await writeFile(`${dir}/garment-1.png`, png);
+    await writeFile(`${CLOUD_ROOT}/model-reference.png`, png);
+    await writeFile(`${CLOUD_ROOT}/library.json`, "[]");
+  });
+  useTestProvider(t);
+  const events = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    events.push(new URL(url).pathname);
+    if (url.endsWith("/responses")) return Response.json({ output_text: JSON.stringify({ setting: "A sunny garden." }) });
+    return Response.json({ data: [{ b64_json: png.toString("base64") }] });
+  });
+
+  async function run(stageName, { stale = false, expire = false } = {}) {
+    const taskId = randomUUID();
+    const stages = { crop: { status: "approved" }, garment: { status: "approved", attempts: 1 }, modeled: { status: "pending", attempts: 0 } };
+    stages[stageName] = { status: "queued", attempts: 0, taskId };
+    const job = { id: jobId, status: "active", stages, internal: { cropFile: "garment-1.png" } };
+    await h.write(() => writeFile(file, JSON.stringify(job)));
+    const task = await h.task({ kind: "import", jobId, stageName, taskId, attempt: 1, generationId: stale ? randomUUID() : null });
+    events.length = 0;
+    let firstSave = true;
+    const store = {
+      ...h.store,
+      readFile(path, options) {
+        if (path === file) events.push("read");
+        return h.store.readFile(path, options);
+      },
+      async writeFile(path, bytes, options) {
+        if (path === file && firstSave) {
+          firstSave = false;
+          if (expire) await h.pg.query("UPDATE wardrobe_storage_lease SET expires_at = clock_timestamp() - interval '1 second' WHERE id = 1");
+          await h.store.writeFile(path, bytes, options);
+          events.push(JSON.parse(bytes).stages[stageName].status);
+          return;
+        }
+        return h.store.writeFile(path, bytes, options);
+      },
+    };
+    const result = await executeCloudTask(task.id, 0, {
+      store, enabled: () => true, reserve: kind => { events.push(`reserve ${kind}`); },
+    });
+    const more = !expire && !stale && stageName === "garment";
+    assert.deepEqual(result, expire ? { busy: true } : { more });
+    assert.equal((await h.storedTask(task.id)).state, expire ? "running" : more ? "pending" : "done");
+    return JSON.parse(await h.store.readFile(file, "utf8")).stages[stageName];
+  }
+
+  const image = ["reserve image", "read", "/images/edits", "read"];
+  assert.equal((await run("garment")).status, "cleaning");
+  assert.deepEqual(events, ["read", "processing", ...image]);
+  assert.equal((await run("modeled")).status, "review");
+  assert.deepEqual(events, ["read", "processing", "reserve text", "read", "/responses", "read", ...image, "read"]);
+  assert.equal((await run("garment", { stale: true })).status, "queued");
+  assert.deepEqual(events, ["read", "read"], "skipped delivery still reconciles");
+  assert.equal((await run("garment", { expire: true })).status, "queued");
+  assert.deepEqual(events, ["read"], "a fenced processing save must succeed before reservation or dispatch");
+});
+
+test("import generation reloads on adapters without leases and on mismatched job paths", async t => {
+  const h = await harness(t);
+  const jobId = randomUUID(), taskId = randomUUID();
+  const task = { kind: "import", jobId, stageName: "garment", taskId, attempt: 1, generationId: null };
+  const file = id => `${CLOUD_ROOT}/jobs/${id}/job.json`;
+  await h.write(async () => {
+    const plugin = await createPlugin("import");
+    for (const [store, id] of [[{}, jobId], [h.store, randomUUID()]]) {
+      const reads = [];
+      const storage = {
+        ...store,
+        async readFile(path) {
+          reads.push(path);
+          if (reads.length === 2) throw Object.assign(new Error("Reload failed"), { code: "EIO" });
+          return JSON.stringify({ id, stages: { garment: { status: "queued", attempts: 0, taskId } } });
+        },
+      };
+      await assert.rejects(withStorage(storage, () => plugin.runTask(task)), { code: "EIO" });
+      assert.deepEqual(reads, [file(jobId), file(id)]);
+    }
+  });
 });
 
 test("actual import reconciliation fails orphaned processing and preserves completed review or approval", async (t) => {
@@ -603,11 +698,7 @@ test("hosted clothing detection reserves under the request writer, then lets oth
     await writeFile(`${CLOUD_ROOT}/library.json`, "[]");
     await writeFile(`${CLOUD_ROOT}/model-reference.png`, png);
   });
-  for (const [name, value] of [["OPENAI_API_KEY", "test-key"], ["OPENAI_API_BASE_URL", "https://wardrobe-test.invalid"]]) {
-    const previous = process.env[name];
-    process.env[name] = value;
-    t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
-  }
+  useTestProvider(t);
   let usageAtDispatch;
   t.mock.method(globalThis, "fetch", async (url) => {
     assert.equal(url, "https://wardrobe-test.invalid/responses");
