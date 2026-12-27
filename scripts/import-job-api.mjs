@@ -16,6 +16,7 @@ import { prepareMarkup } from "./photo-markup.mjs";
 import path from "node:path";
 import sharp from "sharp";
 import { sendDisplayImage, sendImage, withImageVersions } from "./display-image.mjs";
+import { requestedDisplayWidth } from "../shared/image-variants.mjs";
 import { sendJson as json, sendListJson } from "./list-response.mjs";
 import { normalizeModeledUpload, normalizeReferenceUpload } from "./modeled-upload.mjs";
 import { modelReferenceImageUrl, publicModelReferences } from "./model-reference-url.mjs";
@@ -1021,7 +1022,13 @@ export function wardrobeImportApi(options = {}) {
       const assetMatch = url.pathname.match(/^\/api\/import\/assets\/([a-f0-9-]{36})\/([\w.-]+)$/i);
       if (assetMatch && req.method === "GET") {
         const file = path.join(jobsDir, assetMatch[1], path.basename(assetMatch[2]));
-        await stat(file);
+        const store = options.serverless && currentStorage();
+        if (store?.originalImage && store.displayImage) {
+          // Both hosted readers check the path before serving even a 304.
+          // Malformed options bypass those readers, so preserve 404 precedence.
+          try { requestedDisplayWidth(url); }
+          catch (error) { await stat(file); throw error; }
+        } else await stat(file);
         // Jobs only ever store PNG uploads and generations; never serve SVG here.
         return await sendImage(req, res, file, url, { contentType: "image/png" });
       }

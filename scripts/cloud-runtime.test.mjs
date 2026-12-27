@@ -850,6 +850,58 @@ test("hosted import POST checks the fresh revision after detached cleanup", asyn
   assert.equal(await h.store.readFile(file, "utf8"), edited);
 });
 
+test("hosted import assets use one fresh source lookup and check missing paths before display options", async t => {
+  let queries = 0;
+  const h = await harness(t, () => queries++);
+  const id = randomUUID(), directory = `${CLOUD_ROOT}/jobs/${id}`, file = `${directory}/original.png`;
+  const png = color => sharp({ create: { width: 64, height: 64, channels: 4, background: color } }).png().toBuffer();
+  const original = await png("#336699");
+  await h.write(async () => {
+    await mkdir(directory, { recursive: true });
+    await writeFile(file, original);
+    await writeFile(`${directory}/job.json`, "{}");
+    await mkdir(`${directory}/nested`);
+  });
+  const plugin = await h.read(() => createPlugin("import", { readOnly: true }));
+  let route;
+  plugin.configureServer({ middlewares: { use(value) { route = value; } } });
+  const get = async (name, etag) => {
+    const req = { method: "GET", url: `/api/import/assets/${id}/${name}`, headers: { "if-none-match": etag } };
+    const headers = {};
+    const res = { statusCode: 200, setHeader(key, value) { headers[key] = value; }, end(value) { this.body = value; } };
+    queries = 0;
+    await h.read(() => route(req, res, () => assert.fail("Unexpected fallthrough")));
+    return { status: res.statusCode, headers, body: res.body, queries };
+  };
+  const name = "original.png", webp = `${name}?format=webp&w=320`, invalid = `${name}?format=bad`;
+  const first = await get(name);
+  assert.equal(first.status, 200);
+  assert.equal(first.headers["Content-Type"], "image/png");
+  assert.deepEqual(first.body, original);
+  const display = await get(webp);
+  assert.equal(display.status, 200);
+  assert.equal(display.headers["Content-Type"], "image/webp");
+  const warm = await get(webp);
+  assert.deepEqual(warm.body, display.body);
+  const reads = h.blobReads.length;
+  const counts = [first.queries, warm.queries];
+  for (const [url, response] of [[name, first], [webp, display]]) {
+    const confirmed = await get(url, response.headers.ETag);
+    assert.equal(confirmed.status, 304);
+    assert.equal(confirmed.body, undefined);
+    counts.push(confirmed.queries);
+  }
+  assert.equal(h.blobReads.length, reads);
+  assert.equal((await get(invalid)).status, 400);
+  for (const path of ["job.json", "nested"]) assert.equal((await get(path)).status, 404);
+  const replacement = await png("#996633");
+  await h.write(() => writeFile(file, replacement));
+  assert.deepEqual((await get(name, first.headers.ETag)).body, replacement);
+  await h.write(() => h.store.rm(file));
+  for (const url of [name, webp, invalid]) assert.equal((await get(url, display.headers.ETag)).status, 404);
+  assert.deepEqual(counts, [1, 2, 1, 1], "original, warm WebP, original 304, WebP 304");
+});
+
 test("hosted library shortcut returns 404 for missing originals and variants, 400 for malformed options and 503 for store failures", async (t) => {
   const { createHandler } = await import("../server/handler.mjs");
   const h = await harness(t);
